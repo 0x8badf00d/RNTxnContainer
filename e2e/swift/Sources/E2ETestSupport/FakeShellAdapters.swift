@@ -224,7 +224,7 @@ public final class FakeAirshipBridge: AirshipBridge, @unchecked Sendable {
         }
     }
 
-    public func setSilentPushTickleHandler(_ handler: (@Sendable () -> Void)?) {
+    public func setSilentPushTickleHandler(_ handler: @escaping @Sendable () -> Void) {
         lock.withCriticalSection {
             silentPushTickleHandler = handler
         }
