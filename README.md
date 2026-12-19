@@ -53,4 +53,7 @@ xcodebuild build \
 open Package.swift
 ```
 
-For full POS app adoption instructions, Metro setup, peripheral safety hooks, and on-device testing, see [`docs/RETROFIT_GUIDE.md`](docs/RETROFIT_GUIDE.md).
+## Documentation
+
+- [Integration guide for existing apps](docs/INTEGRATION_GUIDE.md): end-to-end steps for adopting `@internal/kiosk-host` in an existing React Native iOS app, covering Okta and PingFederate SSO, `Info.plist`, Metro guardrails, JS and TS migration, peripherals, and troubleshooting.
+- [POS retrofit guide and local Mac runbook](docs/RETROFIT_GUIDE.md): quickstart checklist and local Xcode and iOS Simulator verification steps.
