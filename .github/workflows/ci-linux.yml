@@ -1,0 +1,62 @@
+name: CI (Linux)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Swift 6
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Ruby & cocoapods-core
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.2"
+
+      - name: Install cocoapods-core gem
+        run: gem install cocoapods-core --no-document
+
+      - name: Build SwiftPM (Debug & Release, warnings as errors)
+        run: |
+          swift build -Xswiftc -warnings-as-errors
+          swift build -c release -Xswiftc -warnings-as-errors
+
+      - name: Run Swift unit & integration/soak tests
+        run: swift test
+
+      - name: Parse iOS-only Swift sources (Swift 6)
+        run: swiftc -parse -swift-version 6 ios/KioskReactNative/*.swift examples/PosKioskAppDelegate.swift
+
+      - name: Verify ObjC pure headers & ObjC++20 ARC syntax
+        run: ./scripts/verify-objc-syntax.sh
+
+      - name: Verify KioskHost.podspec via cocoapods-core
+        run: ruby scripts/verify-podspec.rb
+
+      - name: Install JS dependencies, typecheck, build & run Jest
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Verify CI lockfile guardrail script
+        run: node scripts/check-kiosk-lockfile.mjs --podfile-lock __tests__/fixtures/Podfile.clean.lock
+
+      - name: Run full opaque-box E2E suite
+        run: ./e2e/run-e2e.sh --tier all

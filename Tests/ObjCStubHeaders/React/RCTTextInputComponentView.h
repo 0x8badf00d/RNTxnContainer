@@ -1,0 +1,14 @@
+#ifndef KIOSK_STUB_RCT_TEXT_INPUT_COMPONENT_VIEW_H
+#define KIOSK_STUB_RCT_TEXT_INPUT_COMPONENT_VIEW_H
+
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface RCTTextInputComponentView : UIView
+- (void)prepareForRecycle;
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif /* KIOSK_STUB_RCT_TEXT_INPUT_COMPONENT_VIEW_H */

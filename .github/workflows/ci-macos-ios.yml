@@ -1,0 +1,53 @@
+name: CI (macOS & iOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-macos-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: xcodebuild -version
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build & test SwiftPM on macOS
+        run: |
+          swift build -Xswiftc -warnings-as-errors
+          swift test
+
+      - name: Build SwiftPM package for iOS Simulator via xcodebuild
+        run: |
+          xcodebuild build \
+            -scheme KioskIOS \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Setup Ruby & cocoapods-core
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.2"
+
+      - name: Install cocoapods-core gem
+        run: gem install cocoapods-core --no-document
+
+      - name: Verify KioskHost.podspec via cocoapods-core
+        run: ruby scripts/verify-podspec.rb
+
+      - name: Verify JS/TS package & lockfile guardrail
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+          node scripts/check-kiosk-lockfile.mjs --podfile-lock __tests__/fixtures/Podfile.clean.lock

@@ -1,0 +1,33 @@
+#ifndef KIOSK_STUB_MEMORY
+#define KIOSK_STUB_MEMORY
+
+#ifdef __cplusplus
+namespace std {
+
+template <typename T>
+class shared_ptr {
+public:
+    constexpr shared_ptr() noexcept : ptr_(nullptr) {}
+    explicit shared_ptr(T *ptr) noexcept : ptr_(ptr) {}
+
+    template <typename U>
+    shared_ptr(const shared_ptr<U> &other) noexcept : ptr_(other.get()) {}
+
+    T *get() const noexcept { return ptr_; }
+    T *operator->() const noexcept { return ptr_; }
+    T &operator*() const noexcept { return *ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+private:
+    T *ptr_;
+};
+
+template <typename T, typename... Args>
+shared_ptr<T> make_shared(Args &&...args) {
+    return shared_ptr<T>(new T(static_cast<Args &&>(args)...));
+}
+
+} // namespace std
+#endif /* __cplusplus */
+
+#endif /* KIOSK_STUB_MEMORY */
