@@ -77,16 +77,53 @@ final class Tier4LockedValue<Value: Sendable>: @unchecked Sendable {
 
 /// Cross-platform resident memory (RSS) reader in bytes for PRD §7.4 soak verification.
 enum ProcessMemoryReader {
+    static func trimFreedHeapPagesIfSupported() {
+        #if os(Linux) && canImport(Glibc)
+        // Return already-free()d heap pages across glibc per-thread arenas to the OS;
+        // live or leaked allocations remain resident and measurable.
+        if let sym = dlsym(nil, "malloc_trim") {
+            typealias MallocTrimFn = @convention(c) (size_t) -> Int32
+            let mallocTrim = unsafeBitCast(sym, to: MallocTrimFn.self)
+            _ = mallocTrim(0)
+        }
+        #endif
+    }
+
     static func currentResidentBytes() -> UInt64 {
         #if os(Linux)
-        if let contents = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8) {
-            let parts = contents.split(whereSeparator: { $0.isWhitespace })
-            if parts.count >= 2, let residentPages = UInt64(parts[1]) {
-                let pageSize = UInt64(max(1, sysconf(Int32(_SC_PAGESIZE))))
-                return residentPages * pageSize
+        trimFreedHeapPagesIfSupported()
+        let fd = open("/proc/self/statm", O_RDONLY)
+        guard fd >= 0 else { return 0 }
+        defer { _ = close(fd) }
+
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 128) { buffer in
+            guard let baseAddress = buffer.baseAddress else { return 0 }
+            let bytesRead = read(fd, baseAddress, buffer.count)
+            guard bytesRead > 0 else { return 0 }
+
+            // /proc/self/statm format: "<size> <resident> <shared> <text> <lib> <data> <dt>\n"
+            // Parse the 2nd whitespace-delimited integer (resident pages) with zero heap/Foundation allocations.
+            var index = 0
+            while index < bytesRead && (buffer[index] == 0x20 || buffer[index] == 0x09) {
+                index += 1
             }
+            while index < bytesRead && buffer[index] >= 0x30 && buffer[index] <= 0x39 {
+                index += 1
+            }
+            while index < bytesRead && (buffer[index] == 0x20 || buffer[index] == 0x09) {
+                index += 1
+            }
+            var residentPages: UInt64 = 0
+            var parsedDigits = false
+            while index < bytesRead && buffer[index] >= 0x30 && buffer[index] <= 0x39 {
+                parsedDigits = true
+                residentPages = residentPages &* 10 &+ UInt64(buffer[index] - 0x30)
+                index += 1
+            }
+            guard parsedDigits else { return 0 }
+            let pageSize = UInt64(max(1, sysconf(Int32(_SC_PAGESIZE))))
+            return residentPages * pageSize
         }
-        return 0
         #elseif canImport(Darwin)
         var info = mach_task_basic_info()
         var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
@@ -306,10 +343,14 @@ final class Tier4KioskRig: @unchecked Sendable {
 
     /// Clears per-cycle test-double recording buffers so 1,000-cycle soak tests measure real system RSS, not harness logs.
     func clearHarnessRecordingBuffers() {
-        customerTransport.clearRecordedRequests()
-        runtimeHost.reset()
+        customerTransport.clearRecordedRequests(keepingCapacity: true)
+        shellTransport.clearRecordedRequests(keepingCapacity: true)
+        runtimeHost.clearRecordedHistory(keepingCapacity: true)
+        sanitizer.clearRecordedEvents(keepingCapacity: true)
+        clock.clearSleepHistory(keepingCapacity: true)
         timeline.clear()
-        telemetry.reset()
+        telemetry.clearRecordedEvents(keepingCapacity: true)
+        ProcessMemoryReader.trimFreedHeapPagesIfSupported()
     }
 
     func scriptAssociateLogin(

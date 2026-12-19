@@ -20,6 +20,7 @@ private final class TestMonotonicClock: MonotonicClock, Sendable {
         var nowMs: Int64
         var bootSessionId: String
         var waiters: [Waiter] = []
+        var absoluteDeadlinesMs: [Int64] = []
     }
 
     private let state: LockedBox<State>
@@ -32,6 +33,7 @@ private final class TestMonotonicClock: MonotonicClock, Sendable {
     var nowMonotonicMs: Int64 { state.read { $0.nowMs } }
     var nowContinuousMonotonicMs: Int64 { state.read { $0.nowMs } }
     var pendingWaiterCount: Int { state.read { $0.waiters.count } }
+    var recordedAbsoluteDeadlinesMs: [Int64] { state.read { $0.absoluteDeadlinesMs } }
 
     func sleep(milliseconds: Int64) async throws {
         if milliseconds <= 0 { return }
@@ -53,6 +55,46 @@ private final class TestMonotonicClock: MonotonicClock, Sendable {
                         return .resumeImmediately
                     }
                     box.waiters.append(Waiter(id: waiterId, deadlineMs: deadline, continuation: cont))
+                    return .suspended
+                }
+                switch outcome {
+                case .alreadyCancelled:
+                    cont.resume(throwing: CancellationError())
+                case .resumeImmediately:
+                    cont.resume()
+                case .suspended:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelled = state.withLock { box -> Waiter? in
+                guard let idx = box.waiters.firstIndex(where: { $0.id == waiterId }) else { return nil }
+                return box.waiters.remove(at: idx)
+            }
+            cancelled?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func sleep(untilMonotonicMs deadlineMs: Int64) async throws {
+        try Task.checkCancellation()
+        let waiterId = UUID()
+        enum Outcome {
+            case alreadyCancelled
+            case resumeImmediately
+            case suspended
+        }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let outcome: Outcome = state.withLock { box in
+                    box.absoluteDeadlinesMs.append(deadlineMs)
+                    if Task.isCancelled {
+                        return .alreadyCancelled
+                    }
+                    if deadlineMs <= box.nowMs {
+                        return .resumeImmediately
+                    }
+                    box.waiters.append(Waiter(id: waiterId, deadlineMs: deadlineMs, continuation: cont))
                     return .suspended
                 }
                 switch outcome {
@@ -237,6 +279,7 @@ private final class MockSanitizer: OSSanitizer, Sendable {
         var clearClipboardCount: Int = 0
         var stopSpeechCount: Int = 0
         var dismissKeyboardCount: Int = 0
+        var observers: [UUID: @Sendable (Bool) -> Void] = [:]
     }
 
     private let state = LockedBox(State())
@@ -245,7 +288,13 @@ private final class MockSanitizer: OSSanitizer, Sendable {
     var stopSpeechCount: Int { state.read { $0.stopSpeechCount } }
 
     func setScreenReader(_ active: Bool) {
-        state.withLock { $0.screenReaderActive = active }
+        let handlers: [@Sendable (Bool) -> Void] = state.withLock {
+            $0.screenReaderActive = active
+            return Array($0.observers.values)
+        }
+        for handler in handlers {
+            handler(active)
+        }
     }
 
     @MainActor func installGlobalInputSanitization() {}
@@ -256,7 +305,12 @@ private final class MockSanitizer: OSSanitizer, Sendable {
     @MainActor func hidePrivacyShield() {}
     @MainActor var isScreenReaderActive: Bool { state.read { $0.screenReaderActive } }
     @MainActor func observeScreenReaderChanges(_ handler: @escaping @Sendable (Bool) -> Void) -> any KioskCancellable {
-        AnyKioskCancellable {}
+        let id = UUID()
+        state.withLock { $0.observers[id] = handler }
+        let stateBox = self.state
+        return AnyKioskCancellable {
+            stateBox.withLock { _ = $0.observers.removeValue(forKey: id) }
+        }
     }
 }
 
@@ -1506,6 +1560,115 @@ final class KioskLifecycleTests: XCTestCase {
         XCTAssertEqual(afterRecoveryAssoc, .loggedOut)
         XCTAssertEqual(afterRecoveryCust, .unmounted)
         XCTAssertTrue(host.events.contains("showLogin"))
+    }
+
+    // MARK: - Anchored Absolute-Deadline Timer TOCTOU Tests
+
+    func testTeardownHoldWatchdogUsesAbsoluteDeadlineAndDoesNotOvershootOnImmediateAdvance() async {
+        let clock = TestMonotonicClock(initialMs: 290_000)
+        let telemetry = LifecycleTelemetryRecorder()
+        let expiredCount = LockedBox<Int>(0)
+
+        let hold = TeardownHoldController(
+            maxHoldDurationMs: 90_000,
+            clock: clock,
+            telemetry: telemetry,
+            onWatchdogExpired: {
+                expiredCount.withLock { $0 += 1 }
+            }
+        )
+
+        // Activate hold and advance immediately BEFORE the unstructured watchdog Task registers
+        // its sleeper on `clock`, reproducing the exact TOCTOU interleaving window.
+        hold.setHold(true)
+        clock.advance(byMs: 89_999) // now = 379_999 (1 ms before exact deadline 380_000)
+
+        let registered = await waitUntil { clock.pendingWaiterCount >= 1 }
+        XCTAssertTrue(registered, "Watchdog sleeper must register at exact deadline 380_000 even after pre-registration clock advance")
+        XCTAssertTrue(clock.recordedAbsoluteDeadlinesMs.contains(380_000))
+        XCTAssertTrue(hold.isHeld, "Watchdog must not fire 1 ms before deadline")
+        XCTAssertEqual(expiredCount.read(), 0)
+
+        // Advancing the final 1 ms must fire the watchdog without any overshoot.
+        clock.advance(byMs: 1) // now = 380_000
+        let fired = await waitUntil { expiredCount.read() == 1 && !hold.isHeld }
+        XCTAssertTrue(fired, "Watchdog must fire at exact anchored deadline 380_000")
+        XCTAssertEqual(expiredCount.read(), 1)
+    }
+
+    func testIdleAndDrainTimersUseAbsoluteDeadlinesWithoutTOCTOUOvershoot() async throws {
+        let clock = TestMonotonicClock(initialMs: 10_000)
+        let auth = MockAuthController()
+        let net = MockNetworkController()
+        let host = MockRuntimeHost()
+        let sanitizer = MockSanitizer()
+        let crashStore = InMemoryCrashStore()
+        let telemetry = LifecycleTelemetryRecorder()
+
+        let controller = KioskLifecycleController(
+            config: makeConfig(),
+            authController: auth,
+            networkController: net,
+            runtimeHost: host,
+            sanitizer: sanitizer,
+            crashStore: crashStore,
+            clock: clock,
+            telemetry: telemetry
+        )
+
+        try await controller.startAssociateLogin()
+        await controller.notifyActivity()
+
+        // 1. Verify idle timer uses absolute deadline (10_000 + 60_000 = 70_000) and does not
+        // overshoot when clock advances immediately before sleeper registration.
+        clock.advance(byMs: 59_999) // now = 69_999
+        let idleRegistered = await waitUntil { clock.recordedAbsoluteDeadlinesMs.contains(70_000) }
+        XCTAssertTrue(idleRegistered)
+        let customerBeforeIdle = await controller.customerState
+        if case .active = customerBeforeIdle {
+            // expected
+        } else {
+            XCTFail("Customer session should still be active 1 ms before idle deadline, got \(customerBeforeIdle)")
+        }
+
+        clock.advance(byMs: 1) // now = 70_000
+        let idleMetricEmitted = await waitUntil {
+            telemetry.metrics.contains { $0.name == KioskMetricName.sessionIdleTimeout.rawValue }
+        }
+        XCTAssertTrue(idleMetricEmitted, "Idle timer should fire at exact deadline 70_000")
+
+        let nextReady = await waitUntil {
+            if case .ready = await controller.customerState { return true }
+            return false
+        }
+        XCTAssertTrue(nextReady, "Next customer session should become ready after idle teardown")
+
+        // 2. Start a fresh customer session and verify drain timer uses absolute deadline
+        // (70_000 + 300_000 = 370_000) without TOCTOU overshoot on immediate advance.
+        await controller.notifyActivity()
+        await controller.handleShiftClockedOut()
+        // Keep idle timer from firing while testing drain cap boundary.
+        clock.advance(byMs: 49_999) // now = 119_999
+        let drainRegistered = await waitUntil { clock.recordedAbsoluteDeadlinesMs.contains(370_000) }
+        XCTAssertTrue(drainRegistered, "Drain timer must register at exact anchored deadline 370_000")
+        for _ in 0..<5 {
+            await controller.notifyActivity()
+            clock.advance(byMs: 50_000)
+        }
+        // Now at 369_999 ms (1 ms before exact 370_000 ms drain deadline).
+        await settleAsyncTasks()
+        let associateBeforeCap = await controller.associateState
+        if case .draining = associateBeforeCap {
+            // expected
+        } else {
+            XCTFail("Associate should still be draining 1 ms before drain deadline, got \(associateBeforeCap)")
+        }
+
+        clock.advance(byMs: 1) // now = 370_000
+        let drainedOut = await waitUntil {
+            await controller.associateState == .loggedOut
+        }
+        XCTAssertTrue(drainedOut, "Drain timer must expire at exact anchored deadline 370_000")
     }
 }
 

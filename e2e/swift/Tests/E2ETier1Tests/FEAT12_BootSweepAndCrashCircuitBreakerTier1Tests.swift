@@ -88,6 +88,7 @@ final class FEAT12_BootSweepAndCrashCircuitBreakerTier1Tests: XCTestCase {
         _ = breaker.recordCrash(reason: "transient_2")
         XCTAssertEqual(crashStore.storedRecords.count, 2)
 
+        clock.advance(byMs: sessionConfig.healthyResetDurationMs)
         breaker.markHealthySessionCompleted()
         XCTAssertTrue(crashStore.storedRecords.isEmpty)
         XCTAssertFalse(breaker.isTripped())

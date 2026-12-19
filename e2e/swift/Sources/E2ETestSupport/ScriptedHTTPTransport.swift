@@ -303,9 +303,63 @@ public final class ScriptedHTTPTransport: HTTPTransport, @unchecked Sendable {
         }
     }
 
-    public func clearRecordedRequests() {
+    @discardableResult
+    public func waitForActiveCalls(atLeast count: Int, maxYields: Int = 200) async -> Bool {
+        if activeCallCount >= count {
+            return true
+        }
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ (UInt64(max(1, maxYields)) * 25_000_000)
+        var attempt = 0
+        while true {
+            attempt += 1
+            await Task.yield()
+            if activeCallCount >= count {
+                return true
+            }
+            if DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                return activeCallCount >= count
+            }
+            if attempt >= 4 {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                if activeCallCount >= count {
+                    return true
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func waitForRequests(
+        withPathContaining substring: String,
+        atLeast count: Int,
+        maxYields: Int = 200
+    ) async -> Bool {
+        if requests(withPathContaining: substring).count >= count {
+            return true
+        }
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ (UInt64(max(1, maxYields)) * 25_000_000)
+        var attempt = 0
+        while true {
+            attempt += 1
+            await Task.yield()
+            if requests(withPathContaining: substring).count >= count {
+                return true
+            }
+            if DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                return requests(withPathContaining: substring).count >= count
+            }
+            if attempt >= 4 {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                if requests(withPathContaining: substring).count >= count {
+                    return true
+                }
+            }
+        }
+    }
+
+    public func clearRecordedRequests(keepingCapacity: Bool = true) {
         lock.withCriticalSection {
-            _recordedRequests.removeAll()
+            _recordedRequests.removeAll(keepingCapacity: keepingCapacity)
             _maxConcurrentCallCount = _activeCallCount
             _cancelledCallCount = 0
         }

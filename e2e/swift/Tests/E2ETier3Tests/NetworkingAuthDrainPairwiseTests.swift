@@ -20,7 +20,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
 
         try await rig.lifecycle.startAssociateLogin()
         await rig.lifecycle.notifyActivity()
-        let session1 = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState1 = await rig.lifecycle.customerState
+        let session1 = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState1))
 
         // Configure slow customer requests (5,000 ms virtual clock delay) and slow control-plane T&A request (3,000 ms)
         rig.customerTransport.registerRoute(
@@ -36,8 +37,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
             ScriptedHTTPTransport.jsonResponse(for: request, statusCode: 200, jsonString: #"{"status":"CLOCKED_IN"}"#)
         }
 
-        // Capture baseline waiters (e.g., 60s native idle timer already parked after notifyActivity)
-        let baselineWaiters = rig.clock.pendingWaiterCount
+        let expectedCustomerDeadline = rig.clock.nowMonotonicMs + 5_000
+        let expectedShellDeadline = rig.clock.nowMonotonicMs + 3_000
 
         // Launch 3 concurrent customer requests tagged with session1 + 1 control-plane T&A call
         let customerTasks: [Task<Bool, Never>] = (1...3).map { idx in
@@ -61,8 +62,19 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
             try await rig.timeclockClient.fetchShiftStatus(accessToken: "shell-control-token")
         }
 
-        let waitersReady = await rig.clock.waitForPendingWaiters(atLeast: baselineWaiters + 4)
-        XCTAssertTrue(waitersReady, "Expected 4 additional pending virtual clock waiters before customer reset")
+        let waitersReady = await rig.clock.waitForCondition(timeoutMs: 5_000) {
+            rig.customerTransport.activeCallCount == 3
+                && rig.shellTransport.activeCallCount == 1
+                && rig.clock.hasPendingWaiter(withDeadlineMs: expectedShellDeadline)
+                && rig.clock.hasPendingWaiter(withDeadlineMs: expectedCustomerDeadline)
+        }
+        guard waitersReady else {
+            customerTasks.forEach { $0.cancel() }
+            shellTask.cancel()
+            rig.clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for 3 customer requests and 1 shell T&A request to park on virtual clock")
+            return
+        }
 
         // End customer session -> must cancel all 3 customer requests without touching shellHttpClient
         await rig.lifecycle.endSession(.canceled)
@@ -79,7 +91,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
         let shellResult = try await shellTask.value
         XCTAssertEqual(shellResult, .clockedIn, "Control-plane shellHttpClient T&A request must complete uninterrupted")
 
-        let session2 = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState2 = await rig.lifecycle.customerState
+        let session2 = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState2))
         XCTAssertNotEqual(session2, session1, "Next customer session must pre-boot with a distinct sessionId")
     }
 
@@ -90,7 +103,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
         rigA.scriptStandardAuthAndTimeclock(accessToken: "expired-at-a", refreshToken: "revoked-rt-a", shiftStatus: .clockedIn)
         try await rigA.lifecycle.startAssociateLogin()
         await rigA.lifecycle.notifyActivity()
-        let sessionA = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rigA.lifecycle.customerState))
+        let customerStateA = await rigA.lifecycle.customerState
+        let sessionA = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerStateA))
 
         rigA.shellTransport.clearRecordedRequests()
         rigA.customerTransport.registerRoute(host: "api.internal.kiosk.example.com") { request in
@@ -120,7 +134,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
             1,
             "401 must attempt single-flight PFed /token refresh before failing with invalid_grant",
         )
-        XCTAssertEqual(await rigA.lifecycle.associateState, .loggedOut, "invalid_grant must force associate logout")
+        let assocStateA = await rigA.lifecycle.associateState
+        XCTAssertEqual(assocStateA, .loggedOut, "invalid_grant must force associate logout")
         XCTAssertNil(rigA.tokenStore.loadTokens(), "invalid_grant must wipe tokens from SecureTokenStore")
         XCTAssertGreaterThanOrEqual(rigA.airship.resetAssociateCallCount, 1)
 
@@ -139,12 +154,20 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
             ScriptedHTTPTransport.response(for: request, statusCode: 200, body: latePayload)
         }
 
-        let refreshBaselineWaiters = rigB.clock.pendingWaiterCount
+        let expectedRefreshDeadline = rigB.clock.nowMonotonicMs + 2_000
         let refreshTask = Task<String?, Never> {
             try? await rigB.authController.refreshAfterUnauthorized(failedAccessToken: "initial-at-b")
         }
-        let refreshWaiterReady = await rigB.clock.waitForPendingWaiters(atLeast: refreshBaselineWaiters + 1)
-        XCTAssertTrue(refreshWaiterReady, "Expected in-flight token refresh waiter before logout")
+        let refreshWaiterReady = await rigB.clock.waitForCondition(timeoutMs: 5_000) {
+            rigB.shellTransport.activeCallCount >= 1
+                && rigB.clock.hasPendingWaiter(withDeadlineMs: expectedRefreshDeadline)
+        }
+        guard refreshWaiterReady else {
+            refreshTask.cancel()
+            rigB.clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for in-flight token refresh waiter before logout")
+            return
+        }
 
         // Logout while refresh is mid-flight
         await rigB.lifecycle.requestAssociateLogout()
@@ -158,7 +181,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
             rigB.tokenStore.loadTokens(),
             "authGeneration guard MUST prevent late refresh response from resurrecting tokens after logout",
         )
-        XCTAssertEqual(await rigB.lifecycle.associateState, .loggedOut)
+        let assocStateB = await rigB.lifecycle.associateState
+        XCTAssertEqual(assocStateB, .loggedOut)
     }
 
     func test_T3_PAIR07_FEAT04_FEAT06_DrainingAssociateStateHeaderStampedAndStrippedOnCrossHostRedirect() async throws {
@@ -171,7 +195,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
         await rig.shiftSync.start(for: profile)
         defer { Task { await rig.shiftSync.stop() } }
         await rig.lifecycle.notifyActivity()
-        let sid = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let sid = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
 
         rig.customerTransport.registerRoute(host: "api.internal.kiosk.example.com", pathContains: "/cart") { request in
             ScriptedHTTPTransport.jsonResponse(for: request, statusCode: 200, jsonString: #"{"step":"cart"}"#)
@@ -245,7 +270,8 @@ final class NetworkingAuthDrainPairwiseTests: XCTestCase {
 
         try await rig.lifecycle.startAssociateLogin()
         await rig.lifecycle.notifyActivity()
-        let sid = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let sid = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
 
         rig.customerTransport.registerRoute(host: "api.internal.kiosk.example.com") { request in
             ScriptedHTTPTransport.response(

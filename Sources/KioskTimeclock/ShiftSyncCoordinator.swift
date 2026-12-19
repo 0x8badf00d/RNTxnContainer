@@ -37,6 +37,7 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
     private var activeAssociate: AssociateProfile?
     private var lastVerifiedMonotonicMs: Int64?
     private var lastCheckAttemptMonotonicMs: Int64?
+    private var lastCheckAttemptContinuousMs: Int64?
     private var isCheckInFlight: Bool = false
     private var pollTask: Task<Void, Never>?
 
@@ -78,6 +79,7 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
         activeAssociate = associate
         lastVerifiedMonotonicMs = clock.nowContinuousMonotonicMs
         lastCheckAttemptMonotonicMs = nil
+        lastCheckAttemptContinuousMs = nil
         isCheckInFlight = false
 
         airship.setSilentPushTickleHandler { [weak self] in
@@ -94,6 +96,8 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
         sessionGeneration &+= 1
         isRunning = false
         activeAssociate = nil
+        lastCheckAttemptMonotonicMs = nil
+        lastCheckAttemptContinuousMs = nil
         isCheckInFlight = false
         pollTask?.cancel()
         pollTask = nil
@@ -101,7 +105,8 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
     }
 
     public func triggerCheck(_ trigger: ShiftSyncTrigger) async {
-        let nowMs = clock.nowContinuousMonotonicMs
+        let nowMonotonicMs = clock.nowMonotonicMs
+        let nowContinuousMs = clock.nowContinuousMonotonicMs
 
         // Coalesce concurrent in-flight checks.
         if isCheckInFlight {
@@ -109,17 +114,26 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
         }
 
         // Coalesce triggers within the monotonic debounce window (strictly `< debounceWindowMs`).
-        if let lastAttempt = lastCheckAttemptMonotonicMs,
-           config.debounceWindowMs > 0,
-           (nowMs - lastAttempt) < config.debounceWindowMs {
-            return
+        // Taking the max of active-uptime (`nowMonotonicMs`) and sleep-inclusive
+        // (`nowContinuousMonotonicMs`) deltas ensures active-uptime coalescing while never
+        // suppressing a post-sleep foreground check after device suspend.
+        if let lastAttemptUptime = lastCheckAttemptMonotonicMs,
+           let lastAttemptContinuous = lastCheckAttemptContinuousMs,
+           config.debounceWindowMs > 0 {
+            let elapsedMs = max(nowMonotonicMs - lastAttemptUptime, nowContinuousMs - lastAttemptContinuous)
+            if elapsedMs < config.debounceWindowMs {
+                return
+            }
         }
 
         let generation = sessionGeneration
         if lastVerifiedMonotonicMs == nil {
-            lastVerifiedMonotonicMs = nowMs
+            lastVerifiedMonotonicMs = nowContinuousMs
         }
-        lastCheckAttemptMonotonicMs = nowMs
+        if trigger != .periodicPoll {
+            lastCheckAttemptMonotonicMs = nowMonotonicMs
+            lastCheckAttemptContinuousMs = nowContinuousMs
+        }
         isCheckInFlight = true
         defer {
             if sessionGeneration == generation {
@@ -167,11 +181,13 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
         }
 
         let intervalMs = config.pollIntervalMs
+        let initialDeadlineMs = clock.nowMonotonicMs + intervalMs
         pollTask = Task { [weak self] in
+            var nextDeadlineMs = initialDeadlineMs
             while !Task.isCancelled {
                 guard let self else { return }
                 do {
-                    try await self.clock.sleep(milliseconds: intervalMs)
+                    try await self.clock.sleep(untilMonotonicMs: nextDeadlineMs)
                 } catch {
                     return
                 }
@@ -181,6 +197,7 @@ public actor ShiftSyncCoordinator: ShiftSyncControlling {
                 guard await self.handlePeriodicPollTick(forGeneration: generation) else {
                     return
                 }
+                nextDeadlineMs = self.clock.nowMonotonicMs + intervalMs
             }
         }
     }

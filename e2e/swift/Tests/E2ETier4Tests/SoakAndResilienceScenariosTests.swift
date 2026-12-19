@@ -41,7 +41,8 @@ final class SoakAndResilienceScenariosTests: XCTestCase {
 
         for cycle in 1...totalCycles {
             await rig.lifecycle.notifyActivity()
-            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+            let customerState = await rig.lifecycle.customerState
+            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState))
             XCTAssertTrue(seenSessionIds.insert(sid).inserted, "Cycle \(cycle) must use a unique sessionId")
 
             // Register and cancel a transient listener to ensure zero listener-list leak
@@ -116,7 +117,8 @@ final class SoakAndResilienceScenariosTests: XCTestCase {
         try await rig.lifecycle.startAssociateLogin()
         await rig.shiftSync.start(for: profileA1)
         defer { Task { await rig.shiftSync.stop() } }
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA1))
+        let assocStateInitial = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateInitial, .active(profileA1))
 
         // Cut store WAN connectivity for T&A and PFed
         rig.shellTransport.clearRecordedRequests()
@@ -130,17 +132,20 @@ final class SoakAndResilienceScenariosTests: XCTestCase {
         // Poll 1 at t = 300_000 ms + 5s retry (immune to NTP wall-clock jumps because FakeMonotonicClock is monotonic)
         await rig.clock.advanceAndYield(byMs: 300_000, yields: 12)
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 12)
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA1))
+        let assocStatePoll1 = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStatePoll1, .active(profileA1))
 
         // Poll 2 at t = 600_000..610_000 ms (covers both fixed-rate 600k+5k and fixed-delay 605k+5k)
         await rig.clock.advanceAndYield(byMs: 295_000, yields: 12) // t = 600_000
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 12)   // t = 605_000
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 12)   // t = 610_000
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA1))
+        let assocStatePoll2 = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStatePoll2, .active(profileA1))
 
         // At t = 899_999 ms (1ms before 15m monotonic offline fail-closed threshold), associate MUST still be active
         await rig.clock.advanceAndYield(byMs: 289_999, yields: 12) // t = 899_999
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA1), "Must remain active at 899,999 ms")
+        let assocStateBeforeThreshold = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateBeforeThreshold, .active(profileA1), "Must remain active at 899,999 ms")
 
         // Cross t = 900_000 ms + 5s retry in 5s steps to t = 915_000 ms (passes under both fixed-rate and fixed-delay pollers)
         await rig.clock.advanceAndYield(byMs: 1, yields: 12)       // t = 900_000
@@ -148,7 +153,8 @@ final class SoakAndResilienceScenariosTests: XCTestCase {
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 20)   // t = 910_000 (fixed-delay Poll 3)
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 20)   // t = 915_000 (fixed-delay Retry 3 fail-closed)
 
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut, "15m monotonic offline must fail-closed to .loggedOut")
+        let assocStateOffline = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateOffline, .loggedOut, "15m monotonic offline must fail-closed to .loggedOut")
         XCTAssertTrue(rig.telemetry.containsEvent(named: "kiosk.timeclock.offline_logout"))
         XCTAssertNil(rig.tokenStore.loadTokens(), "Active tokens must be wiped")
         XCTAssertEqual(rig.tokenStore.loadPendingRevocationToken(), "rt-A1", "Offline logout must persist rt-A1 in pendingRevocationToken")
@@ -166,7 +172,9 @@ final class SoakAndResilienceScenariosTests: XCTestCase {
         let revokeBody = String(data: revokeReqs[0].body ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(revokeBody.contains("rt-A1"), "Auto-flushed revocation POST body must include rt-A1")
         XCTAssertNil(rig.tokenStore.loadPendingRevocationToken(), "Pending revocation slot must clear after auto-flush")
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA2))
-        XCTAssertNotNil(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let assocStateA2 = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateA2, .active(profileA2))
+        let customerStateA2 = await rig.lifecycle.customerState
+        XCTAssertNotNil(Tier4KioskRig.sessionId(from: customerStateA2))
     }
 }

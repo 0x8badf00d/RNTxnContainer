@@ -20,7 +20,8 @@ final class LifecycleHoldCrashPairwiseTests: XCTestCase {
 
         try await rig.lifecycle.startAssociateLogin()
         await rig.lifecycle.notifyActivity()
-        let session1 = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState1 = await rig.lifecycle.customerState
+        let session1 = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState1))
 
         let timeline = rig.timeline
         let l1Count = LockedValue<Int>(0)
@@ -65,7 +66,8 @@ final class LifecycleHoldCrashPairwiseTests: XCTestCase {
 
         XCTAssertGreaterThanOrEqual(rig.sanitizer.clearClipboardCount, 1)
         XCTAssertGreaterThanOrEqual(rig.sanitizer.stopSpeechSynthesisCount, 1)
-        let session2 = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState2 = await rig.lifecycle.customerState
+        let session2 = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState2))
         XCTAssertNotEqual(session2, session1)
     }
 

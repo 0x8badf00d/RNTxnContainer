@@ -43,7 +43,8 @@ final class MultiAssociateShiftHandoffScenarioTests: XCTestCase {
 
         for i in 1...5 {
             await rig.lifecycle.notifyActivity()
-            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+            let customerState = await rig.lifecycle.customerState
+            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState))
             rig.sandbox.setClipboardHasContent(true)
             rig.sandbox.addCachedURL("https://cdn.public.kiosk.example.com/sku/item-\(i).png")
 
@@ -71,7 +72,8 @@ final class MultiAssociateShiftHandoffScenarioTests: XCTestCase {
         await rig.lifecycle.requestAssociateLogout()
         await rig.clock.advanceAndYield(byMs: 50, yields: 12)
 
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut)
+        let assocStateAfterLogout = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterLogout, .loggedOut)
         XCTAssertNil(rig.airship.currentAssociateId, "Airship must be unbound after A1 logout")
         let revokeReqs = rig.shellTransport.requests(withPathContaining: "/as/revoke_token.oauth2")
         XCTAssertEqual(revokeReqs.count, 1)
@@ -91,12 +93,14 @@ final class MultiAssociateShiftHandoffScenarioTests: XCTestCase {
         rig.scriptAssociateLogin(profile: profileA2, accessToken: "tok-A2", refreshToken: "rt-A2", shiftStatus: .clockedIn)
         try await rig.lifecycle.startAssociateLogin()
 
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profileA2))
+        let assocStateA2 = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateA2, .active(profileA2))
         XCTAssertEqual(rig.airship.currentAssociateId, "assoc-2", "Airship must be bound strictly to assoc-2")
 
         for i in 1...5 {
             await rig.lifecycle.notifyActivity()
-            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+            let customerState = await rig.lifecycle.customerState
+            let sid = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState))
             _ = try await rig.networkEngine.execute(
                 HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/shift2/order/\(i)")!, method: "POST"),
                 sessionId: sid

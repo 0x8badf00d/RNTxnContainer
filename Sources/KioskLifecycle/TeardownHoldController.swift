@@ -90,11 +90,11 @@ public final class TeardownHoldController: Sendable {
                 return
             }
 
-            let duration = maxHoldDurationMs
+            let deadline = now + maxHoldDurationMs
             let clock = self.clock
             let task = Task<Void, Never> { [weak self] in
                 do {
-                    try await clock.sleep(milliseconds: duration)
+                    try await clock.sleep(untilMonotonicMs: deadline)
                 } catch {
                     return
                 }

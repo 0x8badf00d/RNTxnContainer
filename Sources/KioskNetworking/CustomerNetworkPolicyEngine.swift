@@ -102,14 +102,15 @@ public final class CustomerNetworkPolicyEngine: CustomerSessionNetworkController
         }
         defer {
             requestRegistry.unregister(registrationToken)
+            cancelLatch.detach()
         }
 
         if cancelLatch.isCancelled || Task.isCancelled {
             throw CancellationError()
         }
 
-        let innerTask = Task<HTTPResponse, Error> {
-            if cancelLatch.isCancelled || Task.isCancelled {
+        let innerTask = Task<HTTPResponse, Error> { [weak cancelLatch] in
+            if (cancelLatch?.isCancelled ?? false) || Task.isCancelled {
                 throw CancellationError()
             }
             return try await self.performExecute(
@@ -160,6 +161,12 @@ public final class CustomerNetworkPolicyEngine: CustomerSessionNetworkController
                 return false
             }
             return true
+        }
+
+        func detach() {
+            box.withLock { state in
+                state.task = nil
+            }
         }
     }
 

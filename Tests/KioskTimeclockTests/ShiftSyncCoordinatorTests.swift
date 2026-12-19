@@ -84,6 +84,47 @@ final class ShiftSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 2)
     }
 
+    func testPostSleepForegroundCheckNotFalselyDebounced() async {
+        let config = TimeclockTestFixtures.makeConfig(debounceWindowMs: 2_000)
+        let clock = VirtualMonotonicClock(initialMonotonicMs: 10_000)
+        let airship = TimeclockMockAirship()
+        let tokenProvider = MockAccessTokenProvider()
+        let transport = TimeclockMockTransport { req in
+            HTTPResponse(statusCode: 200, body: Data(#"{"status":"CLOCKED_IN"}"#.utf8), finalURL: req.url)
+        }
+        let client = TimeclockHTTPClient(config: config, transport: transport)
+        let coordinator = ShiftSyncCoordinator(
+            config: config,
+            client: client,
+            tokenProvider: tokenProvider,
+            airship: airship,
+            clock: clock
+        )
+
+        // Initial check anchors both nowMonotonicMs and nowContinuousMonotonicMs.
+        await coordinator.triggerCheck(.foreground)
+        XCTAssertEqual(transport.requests.count, 1)
+
+        // Device suspends for 1_999 ms (only continuous clock advances; systemUptime paused) -> still debounced.
+        clock.advance(byMs: 1_999, sleepInclusiveOnly: true)
+        await coordinator.triggerCheck(.foreground)
+        XCTAssertEqual(transport.requests.count, 1)
+
+        // Device suspends 1 ms more -> continuous delta reaches 2_000 ms while uptime delta is 0 -> NOT debounced.
+        clock.advance(byMs: 1, sleepInclusiveOnly: true)
+        await coordinator.triggerCheck(.foreground)
+        XCTAssertEqual(transport.requests.count, 2)
+
+        // After wake, active-uptime debounce still coalesces at 1_999 ms and allows at 2_000 ms.
+        clock.advance(byMs: 1_999)
+        await coordinator.triggerCheck(.airshipPush)
+        XCTAssertEqual(transport.requests.count, 2)
+
+        clock.advance(byMs: 1)
+        await coordinator.triggerCheck(.airshipPush)
+        XCTAssertEqual(transport.requests.count, 3)
+    }
+
     func testUntrustedPushTickleTriggersCheckAndNotifiesClockedOut() async {
         let config = TimeclockTestFixtures.makeConfig()
         let clock = VirtualMonotonicClock()

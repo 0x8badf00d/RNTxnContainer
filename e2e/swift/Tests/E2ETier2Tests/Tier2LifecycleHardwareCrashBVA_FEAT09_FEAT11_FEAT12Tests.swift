@@ -170,7 +170,8 @@ final class Tier2LifecycleHardwareCrashBVA_FEAT09_FEAT11_FEAT12Tests: XCTestCase
 
         // Advance well beyond 60_000ms (e.g., 180_000ms) while in READY -> must stay READY with zero teardowns
         await clock.advanceAndYield(byMs: 180_000)
-        XCTAssertEqual(await lifecycle.customerState, .ready(sessionId: readySessionId))
+        let customerState = await lifecycle.customerState
+        XCTAssertEqual(customerState, .ready(sessionId: readySessionId))
         XCTAssertEqual(runtimeHost.tornDownSessions.count, 0)
     }
 
@@ -214,17 +215,17 @@ final class Tier2LifecycleHardwareCrashBVA_FEAT09_FEAT11_FEAT12Tests: XCTestCase
             onWatchdogExpired: { expiredCount.increment() }
         )
 
-        await hold.setHold(true)
-        XCTAssertTrue(await hold.isHeld)
+        hold.setHold(true)
+        XCTAssertTrue(hold.isHeld)
 
         // At 89_999ms: still held, watchdog not expired
         await clock.advanceAndYield(byMs: 89_999)
-        XCTAssertTrue(await hold.isHeld, "Hold watchdog must NOT expire at 89_999ms")
+        XCTAssertTrue(hold.isHeld, "Hold watchdog must NOT expire at 89_999ms")
         XCTAssertEqual(expiredCount.count, 0)
 
         // At +1ms (exact 90_000ms): watchdog expires unconditionally
         await clock.advanceAndYield(byMs: 1)
-        XCTAssertFalse(await hold.isHeld, "Hold watchdog MUST expire at 90_000ms")
+        XCTAssertFalse(hold.isHeld, "Hold watchdog MUST expire at 90_000ms")
         XCTAssertEqual(expiredCount.count, 1)
     }
 
@@ -237,23 +238,23 @@ final class Tier2LifecycleHardwareCrashBVA_FEAT09_FEAT11_FEAT12Tests: XCTestCase
             onWatchdogExpired: { expiredCount.increment() }
         )
 
-        await hold.setHold(true)
-        let initialStart = await hold.holdStartedMonotonicMs
+        hold.setHold(true)
+        let initialStart = hold.holdStartedMonotonicMs
         XCTAssertEqual(initialStart, 1_000_000)
 
         // Advance 50_000ms and call setHold(true) again -> must NOT reset start time or extend deadline
         await clock.advanceAndYield(byMs: 50_000)
-        await hold.setHold(true)
-        XCTAssertEqual(await hold.holdStartedMonotonicMs, initialStart, "Repeated setHold(true) must preserve holdStartedMonotonicMs")
+        hold.setHold(true)
+        XCTAssertEqual(hold.holdStartedMonotonicMs, initialStart, "Repeated setHold(true) must preserve holdStartedMonotonicMs")
 
         // Advance remaining 39_999ms (89_999ms total) -> still held
         await clock.advanceAndYield(byMs: 39_999)
-        XCTAssertTrue(await hold.isHeld)
+        XCTAssertTrue(hold.isHeld)
         XCTAssertEqual(expiredCount.count, 0)
 
         // +1ms (exact 90_000ms from FIRST setHold(true)) -> expires
         await clock.advanceAndYield(byMs: 1)
-        XCTAssertFalse(await hold.isHeld)
+        XCTAssertFalse(hold.isHeld)
         XCTAssertEqual(expiredCount.count, 1)
     }
 
@@ -266,11 +267,11 @@ final class Tier2LifecycleHardwareCrashBVA_FEAT09_FEAT11_FEAT12Tests: XCTestCase
             onWatchdogExpired: { expiredCount.increment() }
         )
 
-        XCTAssertFalse(await hold.isHeld)
-        await hold.setHold(false)
-        await hold.setHold(false)
-        XCTAssertFalse(await hold.isHeld)
-        XCTAssertNil(await hold.holdStartedMonotonicMs)
+        XCTAssertFalse(hold.isHeld)
+        hold.setHold(false)
+        hold.setHold(false)
+        XCTAssertFalse(hold.isHeld)
+        XCTAssertNil(hold.holdStartedMonotonicMs)
         XCTAssertEqual(expiredCount.count, 0)
     }
 

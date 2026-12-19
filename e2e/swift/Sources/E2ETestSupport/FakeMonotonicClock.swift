@@ -27,6 +27,7 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
 
     private enum RegistrationOutcome {
         case registered
+        case resumeImmediately
         case resumeCancelled
     }
 
@@ -37,6 +38,7 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
     private var nextWaiterId: UInt64 = 1
     private var waiters: [UInt64: WaiterState] = [:]
     private var sleepHistoryMs: [Int64] = []
+    private var immediateWakeCounter: UInt64 = 0
 
     public init(
         initialMonotonicMs: Int64 = 1_000_000,
@@ -84,9 +86,44 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
         }
     }
 
+    public func sleep(untilMonotonicMs deadlineMs: Int64) async throws {
+        try Task.checkCancellation()
+
+        guard let waiterId = reserveWaiterIfFuture(deadlineMs: deadlineMs) else {
+            return
+        }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let outcome = registerAbsoluteContinuation(
+                    waiterId: waiterId,
+                    deadlineMs: deadlineMs,
+                    continuation: continuation
+                )
+                switch outcome {
+                case .registered:
+                    break
+                case .resumeImmediately:
+                    continuation.resume(returning: ())
+                case .resumeCancelled:
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            if let cancelledContinuation = cancelWaiter(waiterId: waiterId) {
+                cancelledContinuation.resume(throwing: CancellationError())
+            }
+        }
+    }
+
     // MARK: - Deterministic Time Control
 
     public func advance(byMs delta: Int64) {
+        _ = advanceReturningResumedCount(byMs: delta)
+    }
+
+    @discardableResult
+    private func advanceReturningResumedCount(byMs delta: Int64) -> Int {
         precondition(delta >= 0, "FakeMonotonicClock.advance(byMs:) requires delta >= 0")
 
         let readyContinuations: [CheckedContinuation<Void, Error>] = lock.withCriticalSection {
@@ -116,13 +153,77 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
         for continuation in readyContinuations {
             continuation.resume(returning: ())
         }
+        return readyContinuations.count
     }
 
     public func advanceAndYield(byMs delta: Int64, yields: Int = 8) async {
-        advance(byMs: delta)
+        let wakesBefore = currentImmediateWakeCount()
+        let resumed = advanceReturningResumedCount(byMs: delta)
         let iterations = max(0, yields)
         for _ in 0..<iterations {
             await Task.yield()
+        }
+        guard iterations > 0 else {
+            return
+        }
+
+        let wokeImmediately = currentImmediateWakeCount() > wakesBefore
+        if resumed > 0 || wokeImmediately {
+            // A timer fired; perform interleaved real-time settle + yield passes so multi-hop
+            // async chains (watchdog/drain -> teardown -> revoke -> loggedOut) settle reliably
+            // even under CPU contention on Linux's cooperative thread pool.
+            // Real-time Task.sleep does NOT advance `currentMonotonicMs`, preserving exact
+            // virtual timing boundaries (`deadline - 1 ms` vs `deadline`).
+            let wakeCountBeforeSettle = currentImmediateWakeCount()
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                for _ in 0..<4 {
+                    await Task.yield()
+                }
+            }
+            if currentImmediateWakeCount() > wakeCountBeforeSettle {
+                for _ in 0..<4 {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    for _ in 0..<4 {
+                        await Task.yield()
+                    }
+                }
+            }
+        } else if iterations >= 12 {
+            // No clock waiter woke, but the caller requested a generous yield budget (e.g.
+            // awaiting an externally-spawned unstructured Task such as an Airship silent push
+            // tickle or late-starting timer registration).
+            let passes = iterations >= 20 ? 4 : 2
+            let sleepNs: UInt64 = iterations >= 20 ? 5_000_000 : 3_000_000
+            for _ in 0..<passes {
+                try? await Task.sleep(nanoseconds: sleepNs)
+                for _ in 0..<4 {
+                    await Task.yield()
+                }
+            }
+            if currentImmediateWakeCount() > wakesBefore {
+                for _ in 0..<4 {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    for _ in 0..<4 {
+                        await Task.yield()
+                    }
+                }
+            }
+        } else {
+            // Brief settle for default yields when no timer fired so late-starting unstructured
+            // tasks reliably reach `sleep(untilMonotonicMs:)`.
+            try? await Task.sleep(nanoseconds: 2_000_000)
+            for _ in 0..<4 {
+                await Task.yield()
+            }
+            if currentImmediateWakeCount() > wakesBefore {
+                for _ in 0..<6 {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    for _ in 0..<4 {
+                        await Task.yield()
+                    }
+                }
+            }
         }
     }
 
@@ -189,10 +290,61 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
         lock.withCriticalSection { sleepHistoryMs }
     }
 
+    public func clearSleepHistory(keepingCapacity: Bool = true) {
+        lock.withCriticalSection {
+            sleepHistoryMs.removeAll(keepingCapacity: keepingCapacity)
+        }
+    }
+
+    public func hasPendingWaiter(withDeadlineMs deadlineMs: Int64) -> Bool {
+        lock.withCriticalSection {
+            for state in waiters.values {
+                if case .pending(let pendingDeadlineMs, _) = state, pendingDeadlineMs == deadlineMs {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    public func waitForCondition(
+        timeoutMs: Int64 = 5_000,
+        _ condition: @Sendable () -> Bool
+    ) async -> Bool {
+        if condition() {
+            return true
+        }
+        let clampedTimeoutMs = max(Int64(1), timeoutMs)
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ (UInt64(clampedTimeoutMs) * 1_000_000)
+        var attempt = 0
+        while true {
+            attempt += 1
+            await Task.yield()
+            if condition() {
+                return true
+            }
+            if DispatchTime.now().uptimeNanoseconds >= deadlineNs {
+                return condition()
+            }
+            if attempt >= 4 {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                if condition() {
+                    return true
+                }
+            }
+        }
+    }
+
     @discardableResult
     public func waitForPendingWaiters(atLeast count: Int, maxYields: Int = 200) async -> Bool {
         if pendingWaiterCount >= count {
             return true
+        }
+        if maxYields >= 200 {
+            return await waitForCondition(timeoutMs: 5_000) {
+                self.pendingWaiterCount >= count
+            }
         }
         let iterations = max(1, maxYields)
         for attempt in 1...iterations {
@@ -248,6 +400,57 @@ public final class FakeMonotonicClock: MonotonicClock, @unchecked Sendable {
                 }
                 let deadline = Self.saturatingAdd(currentMonotonicMs, milliseconds)
                 waiters[waiterId] = .pending(deadlineMs: deadline, continuation: continuation)
+                return .registered
+            case .pending:
+                return .registered
+            }
+        }
+    }
+
+    private func currentImmediateWakeCount() -> UInt64 {
+        lock.withCriticalSection { immediateWakeCounter }
+    }
+
+    private func reserveWaiterIfFuture(deadlineMs: Int64) -> UInt64? {
+        lock.withCriticalSection {
+            if deadlineMs <= currentMonotonicMs {
+                sleepHistoryMs.append(0)
+                immediateWakeCounter &+= 1
+                return nil
+            }
+            let (diff, overflow) = deadlineMs.subtractingReportingOverflow(currentMonotonicMs)
+            sleepHistoryMs.append(overflow ? Int64.max : diff)
+            let id = nextWaiterId
+            nextWaiterId &+= 1
+            waiters[id] = .registering
+            return id
+        }
+    }
+
+    private func registerAbsoluteContinuation(
+        waiterId: UInt64,
+        deadlineMs: Int64,
+        continuation: CheckedContinuation<Void, Error>
+    ) -> RegistrationOutcome {
+        lock.withCriticalSection {
+            guard let state = waiters[waiterId] else {
+                return .resumeCancelled
+            }
+            switch state {
+            case .cancelledBeforeRegistration:
+                waiters.removeValue(forKey: waiterId)
+                return .resumeCancelled
+            case .registering:
+                if Task.isCancelled {
+                    waiters.removeValue(forKey: waiterId)
+                    return .resumeCancelled
+                }
+                if deadlineMs <= currentMonotonicMs {
+                    waiters.removeValue(forKey: waiterId)
+                    immediateWakeCounter &+= 1
+                    return .resumeImmediately
+                }
+                waiters[waiterId] = .pending(deadlineMs: deadlineMs, continuation: continuation)
                 return .registered
             case .pending:
                 return .registered

@@ -105,7 +105,7 @@ final class FEAT11_PeripheralSafetyHooksTier1Tests: XCTestCase {
         await controller.setHoldTeardown(true)
         defer { Task { await controller.setHoldTeardown(false) } }
 
-        _ = await clock.waitForPendingWaiters(atLeast: 1)
+        _ = await clock.waitForPendingWaiters(atLeast: 2)
         await clock.advanceAndYield(byMs: 70_000, yields: 24)
 
         XCTAssertTrue(runtimeHost.tornDownSessions.isEmpty)
@@ -147,7 +147,7 @@ final class FEAT11_PeripheralSafetyHooksTier1Tests: XCTestCase {
 
         await controller.notifyActivity()
         await controller.setHoldTeardown(true)
-        _ = await lifecycleClock.waitForPendingWaiters(atLeast: 1)
+        _ = await lifecycleClock.waitForPendingWaiters(atLeast: 2)
 
         await lifecycleClock.advanceAndYield(byMs: 50_000, yields: 16)
         await controller.setHoldTeardown(true)

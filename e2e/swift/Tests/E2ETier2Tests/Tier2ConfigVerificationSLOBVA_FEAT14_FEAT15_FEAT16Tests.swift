@@ -258,7 +258,7 @@ final class Tier2ConfigVerificationSLOBVA_FEAT14_FEAT15_FEAT16Tests: XCTestCase 
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-mixed-401")
+        engine.updateActiveCustomerSessionId("sess-mixed-401")
 
         // Launch 4 normal requests + 1 one-shot streaming request concurrently
         let normalTasks: [Task<HTTPResponse, Error>] = (0..<4).map { idx in

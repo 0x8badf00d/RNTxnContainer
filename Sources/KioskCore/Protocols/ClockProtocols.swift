@@ -19,8 +19,25 @@ public protocol MonotonicClock: BootIdentityProvider, Sendable {
     /// Suspends the current task for `milliseconds` on the monotonic clock.
     /// If `milliseconds <= 0`, checks cancellation and returns immediately.
     func sleep(milliseconds: Int64) async throws
+
+    /// Suspends the current task until `nowMonotonicMs >= deadlineMs`.
+    /// If `deadlineMs <= nowMonotonicMs`, checks cancellation and returns immediately.
+    ///
+    /// Prefer this over computing `deadline - nowMonotonicMs` followed by `sleep(milliseconds:)`
+    /// when scheduling anchored timers from unstructured tasks, avoiding TOCTOU overshoot if
+    /// the clock advances between reading `nowMonotonicMs` and registering the sleeper.
+    func sleep(untilMonotonicMs deadlineMs: Int64) async throws
 }
 
 public extension MonotonicClock {
     var nowContinuousMonotonicMs: Int64 { nowMonotonicMs }
+
+    func sleep(untilMonotonicMs deadlineMs: Int64) async throws {
+        let remaining = deadlineMs - nowMonotonicMs
+        if remaining > 0 {
+            try await sleep(milliseconds: remaining)
+        } else {
+            try Task.checkCancellation()
+        }
+    }
 }

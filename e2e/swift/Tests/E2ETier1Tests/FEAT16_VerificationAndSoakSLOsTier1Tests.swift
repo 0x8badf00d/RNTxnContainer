@@ -103,10 +103,20 @@ final class FEAT16_VerificationAndSoakSLOsTier1Tests: XCTestCase {
         inspector.addFile("Library/Caches/kiosk-public-cdn/sku-2.png")
 
         let slowURL = try XCTUnwrap(URL(string: "https://api.internal.kiosk.example.com/v1/slow-checkout"))
+        let expectedSlowDeadline = clock.nowMonotonicMs + 15_000
         let slowTask = Task {
             try await networkEngine.execute(HTTPRequest(url: slowURL, method: "POST", body: Data("{}".utf8)), sessionId: sessionId)
         }
-        _ = await clock.waitForPendingWaiters(atLeast: 1)
+        let slowReady = await clock.waitForCondition(timeoutMs: 5_000) {
+            customerTransport.activeCallCount >= 1
+                && clock.hasPendingWaiter(withDeadlineMs: expectedSlowDeadline)
+        }
+        guard slowReady else {
+            slowTask.cancel()
+            clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for slow internal request to enter customerTransport and park on virtual clock")
+            return
+        }
 
         await lifecycle.endSession(.canceled)
         await clock.advanceAndYield(byMs: 15_000, yields: 20)

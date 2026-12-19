@@ -128,7 +128,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: customerTransport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-customer-1")
+        engine.updateActiveCustomerSessionId("sess-customer-1")
 
         let customerTask = Task {
             try await engine.execute(
@@ -145,7 +145,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
         XCTAssertTrue(waited, "Both customer and shell requests should be in-flight")
 
         // Teardown customer session -> cancels customer call ONLY
-        await engine.cancelAllCustomerRequests(forSessionId: "sess-customer-1")
+        engine.cancelAllCustomerRequests(forSessionId: "sess-customer-1")
         await clock.advanceAndYield(byMs: 10_000)
 
         do {
@@ -198,7 +198,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-cookies-1")
+        engine.updateActiveCustomerSessionId("sess-cookies-1")
 
         let url = URL(string: "https://api.internal.kiosk.example.com/v1/checkout")!
         // First request tries to send Cookie header -> must be stripped
@@ -331,7 +331,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-oneshot-1")
+        engine.updateActiveCustomerSessionId("sess-oneshot-1")
 
         let req = HTTPRequest(
             url: URL(string: "https://api.internal.kiosk.example.com/v1/receipt/upload")!,
@@ -384,7 +384,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-double401")
+        engine.updateActiveCustomerSessionId("sess-double401")
 
         let response = try await engine.execute(
             HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/v1/orders")!, method: "GET")
@@ -435,7 +435,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             tokenProvider: tokenManager,
             telemetry: telemetry
         )
-        await engine.updateActiveCustomerSessionId("sess-302-cdn")
+        engine.updateActiveCustomerSessionId("sess-302-cdn")
 
         let res = try await engine.execute(
             HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/v1/promo-image")!, method: "GET")
@@ -477,7 +477,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-302-evil")
+        engine.updateActiveCustomerSessionId("sess-302-evil")
 
         do {
             _ = try await engine.execute(
@@ -524,7 +524,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-nostore-1")
+        engine.updateActiveCustomerSessionId("sess-nostore-1")
 
         let res = try await engine.execute(
             HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/v1/profile")!, method: "GET")
@@ -564,7 +564,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-cdn-noauth")
+        engine.updateActiveCustomerSessionId("sess-cdn-noauth")
 
         let req = HTTPRequest(
             url: URL(string: "https://cdn.public.kiosk.example.com/catalog/item.jpg")!,
@@ -599,7 +599,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-img-blocked")
+        engine.updateActiveCustomerSessionId("sess-img-blocked")
 
         do {
             _ = try await engine.execute(
@@ -644,7 +644,7 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
             transport: transport,
             tokenProvider: tokenManager
         )
-        await engine.updateActiveCustomerSessionId("sess-nostore-missing")
+        engine.updateActiveCustomerSessionId("sess-nostore-missing")
 
         let res = try await engine.execute(
             HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/v1/cart")!, method: "GET")
@@ -687,14 +687,14 @@ final class Tier2NetworkingBVA_FEAT05_FEAT06_FEAT07Tests: XCTestCase {
 
         let cdnURL = URL(string: "https://cdn.public.kiosk.example.com/thumb/sku-1.webp")!
 
-        await engine.updateActiveCustomerSessionId("sess-cdn-1")
+        engine.updateActiveCustomerSessionId("sess-cdn-1")
         let res1 = try await engine.execute(HTTPRequest(url: cdnURL, method: "GET"))
         let cc1 = ScriptedHTTPTransport.headerValue(named: "Cache-Control", in: res1.headers) ?? ""
         XCTAssertTrue(cc1.contains("max-age=86400"))
         XCTAssertFalse(cc1.lowercased().contains("no-store"))
 
-        await engine.cancelAllCustomerRequests(forSessionId: "sess-cdn-1")
-        await engine.updateActiveCustomerSessionId("sess-cdn-2")
+        engine.cancelAllCustomerRequests(forSessionId: "sess-cdn-1")
+        engine.updateActiveCustomerSessionId("sess-cdn-2")
 
         let res2 = try await engine.execute(HTTPRequest(url: cdnURL, method: "GET"))
         let cc2 = ScriptedHTTPTransport.headerValue(named: "Cache-Control", in: res2.headers) ?? ""

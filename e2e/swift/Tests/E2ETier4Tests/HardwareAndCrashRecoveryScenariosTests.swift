@@ -20,7 +20,8 @@ final class HardwareAndCrashRecoveryScenariosTests: XCTestCase {
 
         try await rig.lifecycle.startAssociateLogin()
         await rig.lifecycle.notifyActivity()
-        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState1 = await rig.lifecycle.customerState
+        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState1))
 
         let emvCleanupFired = Tier4LockedValue<Int>(0)
         let emvHandle = await rig.lifecycle.addTeardownListener {
@@ -70,14 +71,16 @@ final class HardwareAndCrashRecoveryScenariosTests: XCTestCase {
         XCTAssertEqual(emvCleanupFired.get(), 1, "EMV teardown listener must fire synchronously when 90s watchdog expires")
         XCTAssertTrue(rig.telemetry.containsEvent(named: "kiosk.session.hold_watchdog_expired"))
 
-        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState2 = await rig.lifecycle.customerState
+        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState2))
         XCTAssertNotEqual(s2, s1)
 
         // 4. Disable VoiceOver -> next session s2 reverts to standard 60,000 ms idle kill switch
         rig.sanitizer.setScreenReaderActive(false)
         await rig.lifecycle.notifyActivity()
         await rig.clock.advanceAndYield(byMs: 60_000, yields: 16)
-        let s3 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState3 = await rig.lifecycle.customerState
+        let s3 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState3))
         XCTAssertNotEqual(s3, s2, "With VoiceOver disabled, idle kill switch must revert to 60,000 ms")
     }
 
@@ -98,10 +101,12 @@ final class HardwareAndCrashRecoveryScenariosTests: XCTestCase {
 
         // Part A: JS Deadlock Recovery (zero JS cooperation -> native 60s kill switch tears down s1 and boots s2)
         await rig1.lifecycle.notifyActivity()
-        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig1.lifecycle.customerState))
+        let customerState1 = await rig1.lifecycle.customerState
+        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState1))
         rig1.sandbox.setClipboardHasContent(true)
         await sharedClock.advanceAndYield(byMs: E2EConfigFactory.defaultHardIdleTimeoutMs, yields: 16)
-        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig1.lifecycle.customerState))
+        let customerState2 = await rig1.lifecycle.customerState
+        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState2))
         XCTAssertNotEqual(s2, s1, "Native 60s kill switch must recover deadlocked JS session")
         XCTAssertTrue(rig1.telemetry.containsEvent(named: "kiosk.session.idle_timeout"), "Deadlock recovery must emit kiosk.session.idle_timeout")
         XCTAssertTrue(rig1.runtimeHost.tornDownSessions.contains(where: { $0.sessionId == s1 }), "Deadlocked session s1 must be torn down")
@@ -147,7 +152,8 @@ final class HardwareAndCrashRecoveryScenariosTests: XCTestCase {
         await rig2.lifecycle.recoverFromLaneClosed()
         await sharedClock.advanceAndYield(byMs: 50, yields: 12)
         XCTAssertTrue(rig2.telemetry.containsEvent(named: "kiosk.crash.circuit_breaker_manual_reset"))
-        XCTAssertNotNil(Tier4KioskRig.sessionId(from: await rig2.lifecycle.customerState))
+        let recoveredCustomerState = await rig2.lifecycle.customerState
+        XCTAssertNotNil(Tier4KioskRig.sessionId(from: recoveredCustomerState))
 
         // Record 1 crash, then keep next session healthy for 60,000 ms -> counter auto-clears
         await rig2.lifecycle.notifyActivity()

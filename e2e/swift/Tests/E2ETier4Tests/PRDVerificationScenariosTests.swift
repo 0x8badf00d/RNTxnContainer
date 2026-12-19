@@ -34,7 +34,8 @@ final class PRDVerificationScenariosTests: XCTestCase {
 
         // 3. Activate Customer 1 (0ms READY -> ACTIVE)
         await rig.lifecycle.notifyActivity()
-        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState1 = await rig.lifecycle.customerState
+        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState1))
 
         // 4. Dirty every customer surface: clipboard PII, slow internal API call, public CDN thumbnail, peripheral listener
         rig.sandbox.setClipboardHasContent(true)
@@ -69,7 +70,7 @@ final class PRDVerificationScenariosTests: XCTestCase {
         )
         XCTAssertEqual(cdnRes.statusCode, 200)
 
-        let slowBaselineWaiters = rig.clock.pendingWaiterCount
+        let expectedSlowDeadline = rig.clock.nowMonotonicMs + 10_000
         let slowTask1 = Task<Bool, Never> {
             do {
                 _ = try await rig.networkEngine.execute(
@@ -83,14 +84,23 @@ final class PRDVerificationScenariosTests: XCTestCase {
                 return Task.isCancelled
             }
         }
-        let slowWaiterReady = await rig.clock.waitForPendingWaiters(atLeast: slowBaselineWaiters + 1)
-        XCTAssertTrue(slowWaiterReady, "Expected pending virtual clock waiter for slow s1 request")
+        let slowWaiterReady = await rig.clock.waitForCondition(timeoutMs: 5_000) {
+            rig.customerTransport.activeCallCount >= 1
+                && rig.clock.hasPendingWaiter(withDeadlineMs: expectedSlowDeadline)
+        }
+        guard slowWaiterReady else {
+            slowTask1.cancel()
+            rig.clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for slow s1 request to enter customerTransport and park on virtual clock")
+            return
+        }
 
         // Part A: Explicit cancel resets s1 cleanly
         await rig.lifecycle.endSession(.canceled)
         await rig.clock.advanceAndYield(byMs: 50, yields: 16)
 
-        XCTAssertTrue(await slowTask1.value, "Slow s1 internal request must be canceled on endSession(.canceled)")
+        let slowCanceled = await slowTask1.value
+        XCTAssertTrue(slowCanceled, "Slow s1 internal request must be canceled on endSession(.canceled)")
         XCTAssertEqual(listenerFired.get(), 1, "Peripheral teardown listener must fire synchronously")
         let events = timeline.snapshot()
         let listenerIdx = try XCTUnwrap(events.firstIndex(of: "listener:peripheral-flush"))
@@ -99,7 +109,8 @@ final class PRDVerificationScenariosTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rig.sanitizer.clearClipboardCount, 1)
         XCTAssertGreaterThanOrEqual(rig.sanitizer.stopSpeechSynthesisCount, 1)
 
-        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState2 = await rig.lifecycle.customerState
+        let s2 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState2))
         XCTAssertNotEqual(s2, s1)
         XCTAssertTrue(rig.sandboxVerifier.verifyCleanAfterCustomerTeardown().isClean)
 
@@ -115,7 +126,8 @@ final class PRDVerificationScenariosTests: XCTestCase {
         }
 
         await rig.clock.advanceAndYield(byMs: 1, yields: 16)
-        let s3 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState3 = await rig.lifecycle.customerState
+        let s3 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState3))
         XCTAssertNotEqual(s3, s2, "Native 60s kill switch must tear down s2 and boot s3")
         XCTAssertTrue(rig.telemetry.containsEvent(named: "kiosk.session.idle_timeout"))
         XCTAssertTrue(rig.sandboxVerifier.verifyCleanAfterCustomerTeardown().isClean)
@@ -137,11 +149,13 @@ final class PRDVerificationScenariosTests: XCTestCase {
         rig.shellTransport.clearRecordedRequests()
         await rig.clock.advanceAndYield(byMs: E2EConfigFactory.defaultPollIntervalMs, yields: 16)
         XCTAssertEqual(rig.shellTransport.requests(withPathContaining: "/api/v1/shift/status").count, 1)
-        XCTAssertEqual(await rig.lifecycle.associateState, .active(profile))
+        let assocStateAfterPoll = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterPoll, .active(profile))
 
         // 2. Activate customer s1 & verify X-Kiosk-Associate-State: ACTIVE
         await rig.lifecycle.notifyActivity()
-        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState))
         rig.customerTransport.registerRoute(host: "api.internal.kiosk.example.com") { request in
             ScriptedHTTPTransport.jsonResponse(for: request, statusCode: 200, jsonString: #"{"ok":true}"#)
         }
@@ -194,7 +208,8 @@ final class PRDVerificationScenariosTests: XCTestCase {
         XCTAssertNil(rig.tokenStore.loadTokens())
         XCTAssertTrue(rig.tokenStore.snapshotAuthNamespaceKeys().isEmpty)
         XCTAssertTrue(rig.sandboxVerifier.verifyCleanAfterAssociateLogout().isClean)
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut)
+        let assocStateAfterEnd = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterEnd, .loggedOut)
     }
 
     func test_T4_SCEN03_TenParallel401SingleFlightRefreshOneShotSkipAnd302RedirectAuthStrip() async throws {
@@ -204,7 +219,8 @@ final class PRDVerificationScenariosTests: XCTestCase {
 
         try await rig.lifecycle.startAssociateLogin()
         await rig.lifecycle.notifyActivity()
-        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let s1 = try XCTUnwrap(Tier4KioskRig.sessionId(from: customerState))
 
         // Configure PFed /token refresh to return fresh-at-2 using deterministic virtual clock delay (no wall-clock sleep)
         rig.shellTransport.clearRecordedRequests()
@@ -242,7 +258,7 @@ final class PRDVerificationScenariosTests: XCTestCase {
             case oneShot(HTTPResponse)
         }
 
-        let stormBaselineWaiters = rig.clock.pendingWaiterCount
+        let expectedRefreshDeadline = rig.clock.nowMonotonicMs + 500
         let stormTask = Task<([HTTPResponse], HTTPResponse?), Error> {
             try await withThrowingTaskGroup(of: StormResult.self) { group in
                 for i in 0..<10 {
@@ -282,16 +298,17 @@ final class PRDVerificationScenariosTests: XCTestCase {
 
         // Wait deterministically for the single-flight /as/token.oauth2 refresh to park on the virtual clock
         // AND for all 10 parallel /sku/ requests to hit 401 and coalesce before resolving the refresh
-        let refreshParked = await rig.clock.waitForPendingWaiters(atLeast: stormBaselineWaiters + 1)
-        XCTAssertTrue(refreshParked, "Expected single-flight /as/token.oauth2 refresh to park on virtual clock")
-        for _ in 0..<200 where rig.customerTransport.requests(withPathContaining: "/sku/").count < 10 {
-            await Task.yield()
+        let stormReady = await rig.clock.waitForCondition(timeoutMs: 5_000) {
+            rig.shellTransport.activeCallCount >= 1
+                && rig.clock.hasPendingWaiter(withDeadlineMs: expectedRefreshDeadline)
+                && rig.customerTransport.requests(withPathContaining: "/sku/").count >= 10
         }
-        XCTAssertGreaterThanOrEqual(
-            rig.customerTransport.requests(withPathContaining: "/sku/").count,
-            10,
-            "All 10 parallel /sku/ requests must hit 401 and coalesce before single-flight refresh resolves",
-        )
+        guard stormReady else {
+            stormTask.cancel()
+            rig.clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for single-flight /as/token.oauth2 refresh and 10 /sku/ 401s to coalesce")
+            return
+        }
         await rig.clock.advanceAndYield(byMs: 500, yields: 24)
 
         let (replayableResponses, maybeOneShotRes) = try await stormTask.value
@@ -312,15 +329,23 @@ final class PRDVerificationScenariosTests: XCTestCase {
         XCTAssertEqual(rig.customerTransport.requests(withPathContaining: "/upload-stream").count, 1)
 
         // Verify exact 1-retry max (1 initial 401 + 1 retry after refresh = 2 total attempts, no infinite loop)
-        let always401BaselineWaiters = rig.clock.pendingWaiterCount
+        let expectedAlways401Deadline = rig.clock.nowMonotonicMs + 500
         let always401Task = Task<HTTPResponse, Error> {
             try await rig.networkEngine.execute(
                 HTTPRequest(url: URL(string: "https://api.internal.kiosk.example.com/always-401")!, method: "GET"),
                 sessionId: s1
             )
         }
-        let always401RefreshParked = await rig.clock.waitForPendingWaiters(atLeast: always401BaselineWaiters + 1)
-        XCTAssertTrue(always401RefreshParked, "Expected /always-401 refresh to park on virtual clock")
+        let always401RefreshParked = await rig.clock.waitForCondition(timeoutMs: 5_000) {
+            rig.shellTransport.activeCallCount >= 1
+                && rig.clock.hasPendingWaiter(withDeadlineMs: expectedAlways401Deadline)
+        }
+        guard always401RefreshParked else {
+            always401Task.cancel()
+            rig.clock.cancelAllWaiters()
+            XCTFail("Timed out waiting for /always-401 refresh to park on virtual clock")
+            return
+        }
         await rig.clock.advanceAndYield(byMs: 500, yields: 16)
 
         let always401Res = try await always401Task.value

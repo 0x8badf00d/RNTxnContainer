@@ -136,6 +136,45 @@ final class ManualMonotonicClock: MonotonicClock, @unchecked Sendable {
             cancelled?.continuation.resume(throwing: CancellationError())
         }
     }
+
+    func sleep(untilMonotonicMs deadlineMs: Int64) async throws {
+        try Task.checkCancellation()
+        let waiterId = UUID()
+        enum RegistrationOutcome {
+            case resumeNow
+            case cancelled
+            case registered
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let outcome: RegistrationOutcome = state.withLock { s in
+                    if Task.isCancelled {
+                        return .cancelled
+                    }
+                    if deadlineMs <= s.nowMs {
+                        return .resumeNow
+                    }
+                    s.waiters.append(Waiter(id: waiterId, deadlineMs: deadlineMs, continuation: continuation))
+                    s.registrationCount += 1
+                    return .registered
+                }
+                switch outcome {
+                case .resumeNow:
+                    continuation.resume(returning: ())
+                case .cancelled:
+                    continuation.resume(throwing: CancellationError())
+                case .registered:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelled: Waiter? = state.withLock { s in
+                guard let idx = s.waiters.firstIndex(where: { $0.id == waiterId }) else { return nil }
+                return s.waiters.remove(at: idx)
+            }
+            cancelled?.continuation.resume(throwing: CancellationError())
+        }
+    }
 }
 
 // MARK: - In-Memory Token Store & Crash Record Store

@@ -490,6 +490,15 @@ public final class FakeCustomerRuntimeHost: CustomerRuntimeHost, @unchecked Send
         lock.withCriticalSection { _activeSessionId }
     }
 
+    public func clearRecordedHistory(keepingCapacity: Bool = true) {
+        lock.withCriticalSection {
+            _events.removeAll(keepingCapacity: keepingCapacity)
+            _prebootedSessionIds.removeAll(keepingCapacity: keepingCapacity)
+            _mountedSessionIds.removeAll(keepingCapacity: keepingCapacity)
+            _tornDownSessions.removeAll(keepingCapacity: keepingCapacity)
+        }
+    }
+
     public func reset() {
         lock.withCriticalSection {
             _events.removeAll()
@@ -695,6 +704,12 @@ public final class FakeOSSanitizer: OSSanitizer, @unchecked Sendable {
         lock.withCriticalSection { screenReaderObservers.count }
     }
 
+    public func clearRecordedEvents(keepingCapacity: Bool = true) {
+        lock.withCriticalSection {
+            _events.removeAll(keepingCapacity: keepingCapacity)
+        }
+    }
+
     public func reset() {
         lock.withCriticalSection {
             _events.removeAll()
@@ -887,6 +902,12 @@ public final class RecordingTelemetrySink: KioskTelemetrySink, @unchecked Sendab
 
     public var isPIIFree: Bool {
         findPIIViolations().isEmpty
+    }
+
+    public func clearRecordedEvents(keepingCapacity: Bool = true) {
+        lock.withCriticalSection {
+            _events.removeAll(keepingCapacity: keepingCapacity)
+        }
     }
 
     public func reset() {

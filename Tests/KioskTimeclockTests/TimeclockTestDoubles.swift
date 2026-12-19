@@ -98,6 +98,53 @@ final class VirtualMonotonicClock: MonotonicClock, @unchecked Sendable {
             cancelled?.continuation.resume(throwing: CancellationError())
         }
     }
+
+    func sleep(untilMonotonicMs deadlineMs: Int64) async throws {
+        try Task.checkCancellation()
+
+        let waiterId = state.withLock { s -> UInt64 in
+            let id = s.nextWaiterId
+            s.nextWaiterId += 1
+            return id
+        }
+
+        enum Outcome {
+            case cancelled
+            case resumeImmediately
+            case registered
+        }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let outcome: Outcome = state.withLock { s in
+                    if Task.isCancelled {
+                        return .cancelled
+                    }
+                    if deadlineMs <= s.continuousMs {
+                        return .resumeImmediately
+                    }
+                    s.waiters.append(Waiter(id: waiterId, wakeAtMs: deadlineMs, continuation: continuation))
+                    return .registered
+                }
+                switch outcome {
+                case .cancelled:
+                    continuation.resume(throwing: CancellationError())
+                case .resumeImmediately:
+                    continuation.resume()
+                case .registered:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelled: Waiter? = self.state.withLock { s in
+                guard let idx = s.waiters.firstIndex(where: { $0.id == waiterId }) else {
+                    return nil
+                }
+                return s.waiters.remove(at: idx)
+            }
+            cancelled?.continuation.resume(throwing: CancellationError())
+        }
+    }
 }
 
 /// Scriptable `HTTPTransport` test double for `KioskTimeclockTests`.

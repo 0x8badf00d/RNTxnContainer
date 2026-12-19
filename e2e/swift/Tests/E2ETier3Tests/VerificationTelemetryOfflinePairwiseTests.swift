@@ -107,7 +107,8 @@ final class VerificationTelemetryOfflinePairwiseTests: XCTestCase {
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 12)
         await rig.clock.advanceAndYield(byMs: 280_000, yields: 12)
         await rig.lifecycle.notifyActivity()
-        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
         await rig.clock.advanceAndYield(byMs: 5_000, yields: 12)
         await rig.lifecycle.setHoldTeardown(true)
 
@@ -118,14 +119,16 @@ final class VerificationTelemetryOfflinePairwiseTests: XCTestCase {
         } else {
             XCTFail("Customer session must stay active while EMV hold is held")
         }
-        XCTAssertNotEqual(await rig.lifecycle.associateState, .loggedOut)
+        let assocStateWhileHeld = await rig.lifecycle.associateState
+        XCTAssertNotEqual(assocStateWhileHeld, .loggedOut)
 
         // Release EMV hold at t = 920_000 ms -> immediate fail-closed logout + offline pending revocation queued
         await rig.clock.advanceAndYield(byMs: 10_000, yields: 8)
         await rig.lifecycle.setHoldTeardown(false)
         await rig.clock.advanceAndYield(byMs: 50, yields: 16)
 
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut)
+        let assocStateAfterRelease = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterRelease, .loggedOut)
         XCTAssertNil(rig.tokenStore.loadTokens(), "Active tokens must be wiped on offline fail-closed logout")
         XCTAssertEqual(
             rig.tokenStore.loadPendingRevocationToken(),

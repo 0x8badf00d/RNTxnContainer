@@ -58,6 +58,13 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         }
     }
 
+    private enum FusedTeardownPrebootOutcome: Sendable {
+        case teardownOnly
+        case prebootedAndMounted(sessionId: String)
+        case prebootSuperseded
+        case prebootFailed(errorDescription: String)
+    }
+
     private struct ListenerEntry: Sendable {
         let id: UUID
         let handler: @Sendable () -> Void
@@ -74,6 +81,11 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
     private let telemetry: any KioskTelemetrySink
 
     private let snapshotBox: LockedBox<KioskLifecycleSnapshot>
+    private let cachedScreenReaderActive = LockedBox(false)
+    private let generationBox = LockedBox<(associate: UInt64, customer: UInt64)>((0, 0))
+    private let hasPendingDeferredLogoutBox = LockedBox(false)
+    private let hasTeardownWaitersBox = LockedBox(false)
+    private let fusedPrebootInFlightBox = LockedBox<String?>(nil)
     private let teardownListeners = LockedBox<[ListenerEntry]>([])
 
     public private(set) var associateState: AssociateSessionState = .loggedOut
@@ -86,11 +98,20 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
 
     private var idleTimerTask: Task<Void, Never>?
     private var drainTimerTask: Task<Void, Never>?
-    private var inFlightTeardown: (sessionId: String, task: Task<Void, Never>)?
+    private var inFlightTeardownSessionId: String?
+    private var teardownWaiters: [CheckedContinuation<Void, Never>] = [] {
+        didSet {
+            hasTeardownWaitersBox.write(!teardownWaiters.isEmpty)
+        }
+    }
     private var screenReaderObserver: (any KioskCancellable)?
     private var isHoldWatchdogWired: Bool = false
 
-    private var pendingDeferredLogout: DeferredLogoutKind?
+    private var pendingDeferredLogout: DeferredLogoutKind? {
+        didSet {
+            hasPendingDeferredLogoutBox.write(pendingDeferredLogout != nil)
+        }
+    }
     private var pendingIdleTimeoutSessionId: String?
 
     public init(
@@ -271,12 +292,8 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             ]
         )
 
-        await teardownCurrentCustomerSession(reason: reason.rawValue, isCrash: false)
-        guard associateSessionGeneration == expectedAssociateGen else {
-            return
-        }
-
-        await finishPostCustomerTeardown(
+        await teardownAndRecoverCustomerSession(
+            reason: reason.rawValue,
             recoveryStartNs: recoveryStartNs,
             expectedAssociateGeneration: expectedAssociateGen
         )
@@ -322,6 +339,13 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         let expectedAssociateGen = associateSessionGeneration
 
         if case .booting = customerState {
+            customerSessionGeneration &+= 1
+            customerState = .unmounted
+            networkController?.updateActiveCustomerSessionId(nil)
+            syncSnapshot()
+            await sanitizer.clearClipboard()
+            await sanitizer.stopSpeechSynthesis()
+        } else if fusedPrebootInFlightBox.read() != nil {
             customerSessionGeneration &+= 1
             customerState = .unmounted
             networkController?.updateActiveCustomerSessionId(nil)
@@ -518,9 +542,13 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
 
     private func installScreenReaderObserverIfNeeded() async {
         guard screenReaderObserver == nil else { return }
-        screenReaderObserver = await sanitizer.observeScreenReaderChanges { _ in
-            // Screen reader state is read dynamically via `sanitizer.isScreenReaderActive` on every
-            // session activation and activity reset so changes apply immediately.
+        let sanitizer = self.sanitizer
+        let cache = self.cachedScreenReaderActive
+        screenReaderObserver = await MainActor.run {
+            cache.write(sanitizer.isScreenReaderActive)
+            return sanitizer.observeScreenReaderChanges { active in
+                cache.write(active)
+            }
         }
     }
 
@@ -530,10 +558,11 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
     ) async {
         idleTimerGeneration &+= 1
         let expectedIdleTimerGen = idleTimerGeneration
-        idleTimerTask?.cancel()
+        let previousIdleTask = idleTimerTask
         idleTimerTask = nil
+        previousIdleTask?.cancel()
+        await previousIdleTask?.value
 
-        let isScreenReaderActive = await sanitizer.isScreenReaderActive
         guard idleTimerGeneration == expectedIdleTimerGen,
               customerSessionGeneration == expectedCustomerGeneration,
               case .active(let currentId, _) = customerState,
@@ -542,14 +571,28 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             return
         }
 
-        idleTimerTask?.cancel()
+        let isScreenReaderActive: Bool
+        if screenReaderObserver != nil {
+            isScreenReaderActive = cachedScreenReaderActive.read()
+        } else {
+            isScreenReaderActive = await sanitizer.isScreenReaderActive
+        }
+        guard idleTimerGeneration == expectedIdleTimerGen,
+              customerSessionGeneration == expectedCustomerGeneration,
+              case .active(let currentId, _) = customerState,
+              currentId == sessionId
+        else {
+            return
+        }
+
         let timeoutMs = config.customerSession.effectiveIdleTimeoutMs(
             isScreenReaderActive: isScreenReaderActive
         )
+        let deadline = clock.nowMonotonicMs + timeoutMs
         let clock = self.clock
         idleTimerTask = Task<Void, Never> { [weak self] in
             do {
-                try await clock.sleep(milliseconds: timeoutMs)
+                try await clock.sleep(untilMonotonicMs: deadline)
             } catch {
                 return
             }
@@ -575,6 +618,8 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             return
         }
 
+        idleTimerTask = nil
+
         if holdController.isHeld {
             pendingIdleTimeoutSessionId = sessionId
             return
@@ -590,12 +635,8 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             ]
         )
 
-        await teardownCurrentCustomerSession(reason: "idle_timeout", isCrash: false)
-        guard associateSessionGeneration == expectedAssociateGen else {
-            return
-        }
-
-        await finishPostCustomerTeardown(
+        await teardownAndRecoverCustomerSession(
+            reason: "idle_timeout",
             recoveryStartNs: recoveryStartNs,
             expectedAssociateGeneration: expectedAssociateGen
         )
@@ -604,11 +645,12 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
     private func scheduleDrainTimer(expectedAssociateGeneration: UInt64) {
         drainTimerTask?.cancel()
         let drainDurationMs = config.timeclock.maxDrainDurationMs
+        let deadline = clock.nowMonotonicMs + drainDurationMs
         let clock = self.clock
 
         drainTimerTask = Task<Void, Never> { [weak self] in
             do {
-                try await clock.sleep(milliseconds: drainDurationMs)
+                try await clock.sleep(untilMonotonicMs: deadline)
             } catch {
                 return
             }
@@ -654,11 +696,8 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             let recoveryStartNs = DispatchTime.now().uptimeNanoseconds
             let expectedAssociateGen = associateSessionGeneration
 
-            await teardownCurrentCustomerSession(reason: "hold_watchdog_expired", isCrash: false)
-            guard associateSessionGeneration == expectedAssociateGen else {
-                return
-            }
-            await finishPostCustomerTeardown(
+            await teardownAndRecoverCustomerSession(
+                reason: "hold_watchdog_expired",
                 recoveryStartNs: recoveryStartNs,
                 expectedAssociateGeneration: expectedAssociateGen
             )
@@ -686,11 +725,8 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
                     ]
                 )
 
-                await teardownCurrentCustomerSession(reason: "idle_timeout_after_hold", isCrash: false)
-                guard associateSessionGeneration == expectedAssociateGen else {
-                    return
-                }
-                await finishPostCustomerTeardown(
+                await teardownAndRecoverCustomerSession(
+                    reason: "idle_timeout_after_hold",
                     recoveryStartNs: recoveryStartNs,
                     expectedAssociateGeneration: expectedAssociateGen
                 )
@@ -707,17 +743,71 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
 
     // MARK: - Deterministic Teardown & Pre-Boot
 
-    private func teardownCurrentCustomerSession(reason: String, isCrash: Bool) async {
-        if let existing = inFlightTeardown {
-            await existing.task.value
+    private func teardownAndRecoverCustomerSession(
+        reason: String,
+        recoveryStartNs: UInt64,
+        expectedAssociateGeneration: UInt64
+    ) async {
+        let outcome = await teardownCurrentCustomerSession(
+            reason: reason,
+            isCrash: false,
+            allowFusedPreboot: true,
+            expectedAssociateGeneration: expectedAssociateGeneration
+        )
+
+        switch outcome {
+        case .prebootedAndMounted:
+            let recoveryEndNs = DispatchTime.now().uptimeNanoseconds
+            let elapsedMs = Double(recoveryEndNs >= recoveryStartNs ? (recoveryEndNs - recoveryStartNs) : 0) / 1_000_000.0
+            telemetry.emit(
+                metric: .sessionRecoveryMs,
+                attributes: [
+                    "duration_ms": .double(elapsedMs),
+                ]
+            )
+
+        case .prebootSuperseded:
             return
+
+        case .prebootFailed(let errorDescription):
+            guard associateSessionGeneration == expectedAssociateGeneration else {
+                return
+            }
+            await reportRuntimeCrash(reason: "preboot_failed:\(errorDescription)")
+
+        case .teardownOnly:
+            guard associateSessionGeneration == expectedAssociateGeneration else {
+                return
+            }
+            await finishPostCustomerTeardown(
+                recoveryStartNs: recoveryStartNs,
+                expectedAssociateGeneration: expectedAssociateGeneration
+            )
+        }
+    }
+
+    @discardableResult
+    private func teardownCurrentCustomerSession(
+        reason: String,
+        isCrash: Bool,
+        allowFusedPreboot: Bool = false,
+        expectedAssociateGeneration: UInt64? = nil
+    ) async -> FusedTeardownPrebootOutcome {
+        if inFlightTeardownSessionId != nil {
+            if fusedPrebootInFlightBox.read() != nil {
+                return .teardownOnly
+            }
+            await withCheckedContinuation { continuation in
+                teardownWaiters.append(continuation)
+            }
+            return .teardownOnly
         }
 
         guard let sessionId = customerState.sessionId else {
-            return
+            return .teardownOnly
         }
         if case .tearingDown = customerState {
-            return
+            return .teardownOnly
         }
 
         let activeStartedMs: Int64?
@@ -728,28 +818,55 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         }
 
         idleTimerGeneration &+= 1
-        idleTimerTask?.cancel()
+        let previousIdleTask = idleTimerTask
         idleTimerTask = nil
+        previousIdleTask?.cancel()
         pendingIdleTimeoutSessionId = nil
         holdController.cancel()
         customerSessionGeneration &+= 1
         let expectedCustomerGen = customerSessionGeneration
 
         customerState = .tearingDown(sessionId: sessionId)
+        inFlightTeardownSessionId = sessionId
         syncSnapshot()
 
-        let task = Task<Void, Never> {
-            await self.runCustomerTeardownSteps(
-                sessionId: sessionId,
-                reason: reason,
-                isCrash: isCrash,
-                activeStartedMs: activeStartedMs,
-                expectedCustomerGeneration: expectedCustomerGen
-            )
+        defer {
+            if inFlightTeardownSessionId == sessionId {
+                inFlightTeardownSessionId = nil
+            }
+            let waiters = teardownWaiters
+            teardownWaiters.removeAll(keepingCapacity: true)
+            for waiter in waiters {
+                waiter.resume()
+            }
         }
-        inFlightTeardown = (sessionId: sessionId, task: task)
 
-        await task.value
+        await previousIdleTask?.value
+
+        // Guardrail A1: Only attempt fused teardown + preboot on non-crash customer resets
+        // when the associate is .active and no deferred logout is pending.
+        let fusedExpectedAssociateGen: UInt64?
+        if allowFusedPreboot,
+           !isCrash,
+           let expectedAssocGen = expectedAssociateGeneration,
+           associateSessionGeneration == expectedAssocGen,
+           customerSessionGeneration == expectedCustomerGen,
+           pendingDeferredLogout == nil,
+           case .active = associateState
+        {
+            fusedExpectedAssociateGen = expectedAssocGen
+        } else {
+            fusedExpectedAssociateGen = nil
+        }
+
+        return await runCustomerTeardownSteps(
+            sessionId: sessionId,
+            reason: reason,
+            isCrash: isCrash,
+            activeStartedMs: activeStartedMs,
+            expectedCustomerGeneration: expectedCustomerGen,
+            fusedExpectedAssociateGeneration: fusedExpectedAssociateGen
+        )
     }
 
     private func runCustomerTeardownSteps(
@@ -757,48 +874,237 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         reason: String,
         isCrash: Bool,
         activeStartedMs: Int64?,
-        expectedCustomerGeneration: UInt64
-    ) async {
-        // 1. Mask customer view immediately before any teardown work.
-        await runtimeHost.maskCustomerView()
+        expectedCustomerGeneration: UInt64,
+        fusedExpectedAssociateGeneration: UInt64?
+    ) async -> FusedTeardownPrebootOutcome {
+        let runtimeHost = self.runtimeHost
+        let sanitizer = self.sanitizer
+        let networkController = self.networkController
 
-        // 2. Dismiss keyboard and sanitize input state.
-        await sanitizer.dismissKeyboardAndSanitize()
+        let rawOutcome: FusedTeardownPrebootOutcome
+        if let expectedAssocGen = fusedExpectedAssociateGeneration {
+            let nextSessionId = UUID().uuidString
+            let generationBox = self.generationBox
+            let snapshotBox = self.snapshotBox
+            let hasPendingDeferredLogoutBox = self.hasPendingDeferredLogoutBox
+            let hasTeardownWaitersBox = self.hasTeardownWaitersBox
+            let fusedPrebootInFlightBox = self.fusedPrebootInFlightBox
+            let invokeInstanceListeners: @Sendable () -> Void = { [weak self] in
+                self?.invokeInstanceTeardownListenersSnapshot()
+            }
 
-        // 3. Synchronously fire snapshot-safe teardown listeners (instance + KioskHost.shared)
-        //    BEFORE tearing down the runtime so EMV/scanner/logging SDKs flush cleanly.
-        invokeInstanceTeardownListenersSnapshot()
-        KioskHost.shared.invokeTeardownListenersSnapshot()
-
-        // 4. Cancel all in-flight and queued customer HTTP requests tagged with the retiring sessionId.
-        networkController?.cancelAllCustomerRequests(forSessionId: sessionId)
-        networkController?.updateActiveCustomerSessionId(nil)
-
-        // 5. Clear clipboard and stop TTS/VoiceOver synthesis.
-        await sanitizer.clearClipboard()
-        await sanitizer.stopSpeechSynthesis()
-
-        // 6. Non-blocking runtime teardown (stop Fabric surface on main thread, retire RCTHost async).
-        await runtimeHost.teardownNonBlocking(sessionId: sessionId, reason: reason)
-
-        if customerSessionGeneration == expectedCustomerGeneration,
-           case .tearingDown(let tearingDownId) = customerState,
-           tearingDownId == sessionId
-        {
-            customerState = .unmounted
-            syncSnapshot()
+            rawOutcome = await Self.teardownAndOptionalPrebootOnMainActor(
+                runtimeHost: runtimeHost,
+                sanitizer: sanitizer,
+                networkController: networkController,
+                invokeInstanceTeardownListeners: invokeInstanceListeners,
+                sessionId: sessionId,
+                reason: reason,
+                nextSessionId: nextSessionId,
+                expectedAssociateGeneration: expectedAssocGen,
+                expectedCustomerGeneration: expectedCustomerGeneration,
+                generationBox: generationBox,
+                snapshotBox: snapshotBox,
+                hasPendingDeferredLogoutBox: hasPendingDeferredLogoutBox,
+                hasTeardownWaitersBox: hasTeardownWaitersBox,
+                fusedPrebootInFlightBox: fusedPrebootInFlightBox
+            )
+        } else {
+            await MainActor.run {
+                // 1. Mask customer view immediately before any teardown work.
+                runtimeHost.maskCustomerView()
+                // 2. Dismiss keyboard and sanitize input state.
+                sanitizer.dismissKeyboardAndSanitize()
+                // 3. Synchronously fire snapshot-safe teardown listeners (instance + KioskHost.shared)
+                //    BEFORE tearing down the runtime so EMV/scanner/logging SDKs flush cleanly.
+                self.invokeInstanceTeardownListenersSnapshot()
+                KioskHost.shared.invokeTeardownListenersSnapshot()
+                // 4. Cancel all in-flight and queued customer HTTP requests tagged with the retiring sessionId.
+                networkController?.cancelAllCustomerRequests(forSessionId: sessionId)
+                networkController?.updateActiveCustomerSessionId(nil)
+                // 5. Clear clipboard and stop TTS/VoiceOver synthesis.
+                sanitizer.clearClipboard()
+                sanitizer.stopSpeechSynthesis()
+                // 6. Non-blocking runtime teardown (stop Fabric surface on main thread, retire RCTHost async).
+                runtimeHost.teardownNonBlocking(sessionId: sessionId, reason: reason)
+            }
+            rawOutcome = .teardownOnly
         }
 
-        if inFlightTeardown?.sessionId == sessionId {
-            inFlightTeardown = nil
-        }
-
-        // 7. Auto-clear crash strikes if this non-crash session stayed healthy for >= healthyResetDurationMs.
+        // Guardrail A5: Step 7 — Auto-clear crash strikes unconditionally after teardown completes
+        // (and before any preboot_failed crash is reported) if this non-crash session stayed healthy.
         if !isCrash, let startedMs = activeStartedMs {
             let elapsedMs = clock.nowMonotonicMs - startedMs
             if elapsedMs >= config.customerSession.healthyResetDurationMs {
                 crashBreaker.markHealthySessionCompleted()
             }
+        }
+
+        switch rawOutcome {
+        case .prebootedAndMounted(let nextSessionId):
+            // Guardrail A6: Re-verify actor state after mountReadySurface before promoting to .ready.
+            if let expectedAssocGen = fusedExpectedAssociateGeneration,
+               associateSessionGeneration == expectedAssocGen,
+               customerSessionGeneration == expectedCustomerGeneration,
+               pendingDeferredLogout == nil,
+               case .active = associateState
+            {
+                customerSessionGeneration &+= 1
+                customerState = .ready(sessionId: nextSessionId)
+                syncSnapshot()
+                return .prebootedAndMounted(sessionId: nextSessionId)
+            } else {
+                if customerSessionGeneration == expectedCustomerGeneration,
+                   case .tearingDown(let tearingDownId) = customerState,
+                   tearingDownId == sessionId
+                {
+                    customerState = .unmounted
+                    networkController?.updateActiveCustomerSessionId(nil)
+                    syncSnapshot()
+                }
+                await runtimeHost.teardownNonBlocking(sessionId: nextSessionId, reason: "preboot_superseded")
+                return .prebootSuperseded
+            }
+
+        case .prebootSuperseded:
+            if customerSessionGeneration == expectedCustomerGeneration,
+               case .tearingDown(let tearingDownId) = customerState,
+               tearingDownId == sessionId
+            {
+                customerState = .unmounted
+                networkController?.updateActiveCustomerSessionId(nil)
+                syncSnapshot()
+            }
+            return .prebootSuperseded
+
+        case .prebootFailed(let errorDescription):
+            if customerSessionGeneration == expectedCustomerGeneration,
+               case .tearingDown(let tearingDownId) = customerState,
+               tearingDownId == sessionId
+            {
+                customerState = .unmounted
+                networkController?.updateActiveCustomerSessionId(nil)
+                syncSnapshot()
+            }
+            return .prebootFailed(errorDescription: errorDescription)
+
+        case .teardownOnly:
+            if customerSessionGeneration == expectedCustomerGeneration,
+               case .tearingDown(let tearingDownId) = customerState,
+               tearingDownId == sessionId
+            {
+                customerState = .unmounted
+                syncSnapshot()
+            }
+            return .teardownOnly
+        }
+    }
+
+    @MainActor
+    private static func teardownAndOptionalPrebootOnMainActor(
+        runtimeHost: any CustomerRuntimeHost,
+        sanitizer: any OSSanitizer,
+        networkController: (any CustomerSessionNetworkController)?,
+        invokeInstanceTeardownListeners: @Sendable () -> Void,
+        sessionId: String,
+        reason: String,
+        nextSessionId: String,
+        expectedAssociateGeneration: UInt64,
+        expectedCustomerGeneration: UInt64,
+        generationBox: LockedBox<(associate: UInt64, customer: UInt64)>,
+        snapshotBox: LockedBox<KioskLifecycleSnapshot>,
+        hasPendingDeferredLogoutBox: LockedBox<Bool>,
+        hasTeardownWaitersBox: LockedBox<Bool>,
+        fusedPrebootInFlightBox: LockedBox<String?>
+    ) async -> FusedTeardownPrebootOutcome {
+        // 1. Mask customer view immediately before any teardown work.
+        runtimeHost.maskCustomerView()
+        // 2. Dismiss keyboard and sanitize input state.
+        sanitizer.dismissKeyboardAndSanitize()
+        // 3. Synchronously fire snapshot-safe teardown listeners (instance + KioskHost.shared)
+        //    BEFORE tearing down the runtime so EMV/scanner/logging SDKs flush cleanly.
+        invokeInstanceTeardownListeners()
+        KioskHost.shared.invokeTeardownListenersSnapshot()
+        // 4. Cancel all in-flight and queued customer HTTP requests tagged with the retiring sessionId.
+        networkController?.cancelAllCustomerRequests(forSessionId: sessionId)
+        networkController?.updateActiveCustomerSessionId(nil)
+        // 5. Clear clipboard and stop TTS/VoiceOver synthesis.
+        sanitizer.clearClipboard()
+        sanitizer.stopSpeechSynthesis()
+        // 6. Non-blocking runtime teardown (stop Fabric surface on main thread, retire RCTHost async).
+        runtimeHost.teardownNonBlocking(sessionId: sessionId, reason: reason)
+
+        // Guardrail A2 & A3 (Dekker write-then-check): Mark fusedPrebootInFlight BEFORE checking
+        // state/generation/waiters so concurrent logout or crash either sees fusedPrebootInFlight
+        // (and takes the non-blocking booting path) or is caught immediately here.
+        fusedPrebootInFlightBox.write(nextSessionId)
+        defer {
+            fusedPrebootInFlightBox.write(nil)
+        }
+
+        let prebootEligible: Bool = {
+            let gens = generationBox.read()
+            guard gens.associate == expectedAssociateGeneration,
+                  gens.customer == expectedCustomerGeneration,
+                  !hasPendingDeferredLogoutBox.read(),
+                  !hasTeardownWaitersBox.read()
+            else {
+                return false
+            }
+            if case .active = snapshotBox.read().associateState {
+                return true
+            }
+            return false
+        }()
+
+        guard prebootEligible else {
+            return .teardownOnly
+        }
+
+        // Guardrail A3 & A4: Publish .booting(nextSessionId) snapshot and active session ID
+        // before suspending in runtimeHost.preboot(sessionId:).
+        snapshotBox.withLock { snapshot in
+            if case .active = snapshot.associateState {
+                snapshot = KioskLifecycleSnapshot(
+                    associateState: snapshot.associateState,
+                    customerState: .booting(sessionId: nextSessionId),
+                    isHoldActive: snapshot.isHoldActive,
+                    activeProfile: snapshot.activeProfile,
+                    activeCustomerSessionId: nextSessionId
+                )
+            }
+        }
+        networkController?.updateActiveCustomerSessionId(nextSessionId)
+
+        do {
+            try await runtimeHost.preboot(sessionId: nextSessionId)
+        } catch {
+            networkController?.updateActiveCustomerSessionId(nil)
+            return .prebootFailed(errorDescription: error.localizedDescription)
+        }
+
+        // Re-check validity after preboot resumes (detects logout, crash, drain, or deferred logout).
+        let postPrebootValid: Bool = {
+            let gens = generationBox.read()
+            guard gens.associate == expectedAssociateGeneration,
+                  gens.customer == expectedCustomerGeneration,
+                  !hasPendingDeferredLogoutBox.read()
+            else {
+                return false
+            }
+            if case .active = snapshotBox.read().associateState {
+                return true
+            }
+            return false
+        }()
+
+        if postPrebootValid {
+            runtimeHost.mountReadySurface(sessionId: nextSessionId)
+            return .prebootedAndMounted(sessionId: nextSessionId)
+        } else {
+            networkController?.updateActiveCustomerSessionId(nil)
+            runtimeHost.teardownNonBlocking(sessionId: nextSessionId, reason: "preboot_superseded")
+            return .prebootSuperseded
         }
     }
 
@@ -867,8 +1173,25 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         networkController?.updateActiveCustomerSessionId(nextSessionId)
         syncSnapshot()
 
+        let generationBox = self.generationBox
+        let snapshotBox = self.snapshotBox
+        let mounted: Bool
         do {
-            try await runtimeHost.preboot(sessionId: nextSessionId)
+            mounted = try await Self.prebootAndMountOnMainActor(
+                runtimeHost: runtimeHost,
+                sessionId: nextSessionId
+            ) {
+                let gens = generationBox.read()
+                guard gens.associate == expectedAssociateGeneration,
+                      gens.customer == expectedCustomerGen
+                else {
+                    return false
+                }
+                if case .active = snapshotBox.read().associateState {
+                    return true
+                }
+                return false
+            }
         } catch {
             if customerSessionGeneration == expectedCustomerGen,
                case .booting(let bootingId) = customerState,
@@ -881,15 +1204,9 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             throw error
         }
 
-        guard associateSessionGeneration == expectedAssociateGeneration,
-              customerSessionGeneration == expectedCustomerGen,
-              case .active = associateState
-        else {
-            await runtimeHost.teardownNonBlocking(sessionId: nextSessionId, reason: "preboot_superseded")
+        guard mounted else {
             return false
         }
-
-        await runtimeHost.mountReadySurface(sessionId: nextSessionId)
 
         guard associateSessionGeneration == expectedAssociateGeneration,
               customerSessionGeneration == expectedCustomerGen,
@@ -904,6 +1221,22 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         return true
     }
 
+    @MainActor
+    private static func prebootAndMountOnMainActor(
+        runtimeHost: any CustomerRuntimeHost,
+        sessionId: String,
+        isStillValid: @Sendable () -> Bool
+    ) async throws -> Bool {
+        try await runtimeHost.preboot(sessionId: sessionId)
+        if isStillValid() {
+            runtimeHost.mountReadySurface(sessionId: sessionId)
+            return true
+        } else {
+            runtimeHost.teardownNonBlocking(sessionId: sessionId, reason: "preboot_superseded")
+            return false
+        }
+    }
+
     private func performAssociateLogout(reason: String) async {
         associateSessionGeneration &+= 1
         let expectedAssociateGen = associateSessionGeneration
@@ -914,6 +1247,13 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         syncSnapshot()
 
         if case .booting = customerState {
+            customerSessionGeneration &+= 1
+            customerState = .unmounted
+            networkController?.updateActiveCustomerSessionId(nil)
+            syncSnapshot()
+            await sanitizer.clearClipboard()
+            await sanitizer.stopSpeechSynthesis()
+        } else if fusedPrebootInFlightBox.read() != nil {
             customerSessionGeneration &+= 1
             customerState = .unmounted
             networkController?.updateActiveCustomerSessionId(nil)
@@ -964,7 +1304,7 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         pendingIdleTimeoutSessionId = nil
     }
 
-    private func invokeInstanceTeardownListenersSnapshot() {
+    private nonisolated func invokeInstanceTeardownListenersSnapshot() {
         let snapshot: [@Sendable () -> Void] = teardownListeners.read { entries in
             entries.map(\.handler)
         }
@@ -982,6 +1322,7 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
             activeProfile = nil
         }
 
+        generationBox.write((associate: associateSessionGeneration, customer: customerSessionGeneration))
         snapshotBox.write(
             KioskLifecycleSnapshot(
                 associateState: associateState,

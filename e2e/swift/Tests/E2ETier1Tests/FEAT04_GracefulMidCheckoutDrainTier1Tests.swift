@@ -243,8 +243,12 @@ final class FEAT04_GracefulMidCheckoutDrainTier1Tests: XCTestCase {
         await lifecycle.notifyActivity()
         await lifecycle.handleShiftClockedOut()
 
-        _ = await clock.waitForPendingWaiters(atLeast: 1)
-        await clock.advanceAndYield(byMs: 300_000, yields: 32)
+        _ = await clock.waitForPendingWaiters(atLeast: 2)
+        for _ in 0..<5 {
+            await clock.advanceAndYield(byMs: 50_000, yields: 12)
+            await lifecycle.notifyActivity()
+        }
+        await clock.advanceAndYield(byMs: 50_000, yields: 32)
 
         let assocState = await lifecycle.associateState
         XCTAssertEqual(assocState, .loggedOut)

@@ -114,7 +114,8 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
         try await rig.lifecycle.startAssociateLogin()
         await rig.shiftSync.start(for: profile)
         defer { Task { await rig.shiftSync.stop() } }
-        let readySessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let readySessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
         rig.sandbox.setClipboardHasContent(true)
 
         // Switch T&A to CLOCKED_OUT and deliver Airship silent push tickle while customer is in READY
@@ -131,7 +132,8 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
             1,
             "Airship push tickle must verify shift status with T&A backend (never trust push payload directly)",
         )
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut, "CLOCKED_OUT in READY must immediately log out without draining")
+        let assocStateAfterPush = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterPush, .loggedOut, "CLOCKED_OUT in READY must immediately log out without draining")
         let revokeReqs = rig.shellTransport.requests(withPathContaining: "/as/revoke_token.oauth2")
         XCTAssertEqual(revokeReqs.count, 1, "Immediate logout must call /as/revoke_token.oauth2")
         let revokeBody = String(data: revokeReqs[0].body ?? Data(), encoding: .utf8) ?? ""
@@ -157,7 +159,8 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
         await rig.shiftSync.start(for: profile)
         defer { Task { await rig.shiftSync.stop() } }
         await rig.lifecycle.notifyActivity()
-        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
 
         // Switch T&A to CLOCKED_OUT and fire both Airship push + foreground within 2s debounce window
         rig.shellTransport.clearRecordedRequests()
@@ -199,7 +202,8 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
             prebootsBeforeEnd,
             "Ending session while draining must NOT pre-boot a next RCTHost",
         )
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut)
+        let assocStateAfterEnd = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterEnd, .loggedOut)
         XCTAssertNil(rig.tokenStore.loadTokens())
         XCTAssertGreaterThanOrEqual(rig.airship.resetAssociateCallCount, 1)
         let revokeReqs = rig.shellTransport.requests(withPathContaining: "/as/revoke_token.oauth2")
@@ -218,7 +222,8 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
         await rig.shiftSync.start(for: profile)
         defer { Task { await rig.shiftSync.stop() } }
         await rig.lifecycle.notifyActivity()
-        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: await rig.lifecycle.customerState))
+        let customerState = await rig.lifecycle.customerState
+        let activeSessionId = try XCTUnwrap(Tier3KioskRig.sessionId(from: customerState))
 
         // Trigger draining at t = 0 (deadline = 300_000 ms)
         rig.setShiftStatusHandler { request in
@@ -245,13 +250,15 @@ final class AuthTimeclockDrainPairwiseTests: XCTestCase {
         } else {
             XCTFail("Customer session must remain active at t = 379_999 ms (1ms before 90s watchdog expiry)")
         }
-        XCTAssertNotEqual(await rig.lifecycle.associateState, .loggedOut, "Associate must not log out at t = 379_999 ms while EMV hold is active")
+        let assocStateBeforeWatchdog = await rig.lifecycle.associateState
+        XCTAssertNotEqual(assocStateBeforeWatchdog, .loggedOut, "Associate must not log out at t = 379_999 ms while EMV hold is active")
 
         // Advance 1ms to t = 380_000 ms (290_000 + 90_000 ms hard watchdog expiry)
         let prebootsBeforeWatchdog = rig.runtimeHost.prebootedSessionIds.count
         await rig.clock.advanceAndYield(byMs: 1, yields: 20)
 
-        XCTAssertEqual(await rig.lifecycle.associateState, .loggedOut, "90s hard watchdog must force teardown and logout")
+        let assocStateAfterWatchdog = await rig.lifecycle.associateState
+        XCTAssertEqual(assocStateAfterWatchdog, .loggedOut, "90s hard watchdog must force teardown and logout")
         XCTAssertEqual(rig.runtimeHost.prebootedSessionIds.count, prebootsBeforeWatchdog, "No next RCTHost pre-boot after drain expiry logout")
         XCTAssertTrue(
             rig.telemetry.containsEvent(named: "kiosk.session.hold_watchdog_expired"),
