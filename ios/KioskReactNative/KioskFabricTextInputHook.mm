@@ -76,10 +76,20 @@ static void KioskSwizzleMethod(Class targetClass, SEL selector, IMP (*wrapperFac
     }
 }
 
+template <typename Fn>
+static Fn KioskCastIMP(IMP imp) {
+    return reinterpret_cast<Fn>(reinterpret_cast<void *>(imp));
+}
+
+template <typename Fn>
+static IMP KioskMakeIMP(Fn fn) {
+    return reinterpret_cast<IMP>(reinterpret_cast<void *>(fn));
+}
+
 static IMP gOrigTextFieldDidMoveToWindow = NULL;
 static void KioskTextFieldDidMoveToWindow(id self, SEL _cmd) {
     if (gOrigTextFieldDidMoveToWindow != NULL) {
-        ((void (*)(id, SEL))gOrigTextFieldDidMoveToWindow)(self, _cmd);
+        KioskCastIMP<void (*)(id, SEL)>(gOrigTextFieldDidMoveToWindow)(self, _cmd);
     }
     KioskApplySanitizedInputTraits((UIView *)self);
 }
@@ -87,7 +97,7 @@ static void KioskTextFieldDidMoveToWindow(id self, SEL _cmd) {
 static IMP gOrigTextViewDidMoveToWindow = NULL;
 static void KioskTextViewDidMoveToWindow(id self, SEL _cmd) {
     if (gOrigTextViewDidMoveToWindow != NULL) {
-        ((void (*)(id, SEL))gOrigTextViewDidMoveToWindow)(self, _cmd);
+        KioskCastIMP<void (*)(id, SEL)>(gOrigTextViewDidMoveToWindow)(self, _cmd);
     }
     KioskApplySanitizedInputTraits((UIView *)self);
 }
@@ -95,7 +105,7 @@ static void KioskTextViewDidMoveToWindow(id self, SEL _cmd) {
 static IMP gOrigFabricDidMoveToWindow = NULL;
 static void KioskFabricDidMoveToWindow(id self, SEL _cmd) {
     if (gOrigFabricDidMoveToWindow != NULL) {
-        ((void (*)(id, SEL))gOrigFabricDidMoveToWindow)(self, _cmd);
+        KioskCastIMP<void (*)(id, SEL)>(gOrigFabricDidMoveToWindow)(self, _cmd);
     }
     KioskSanitizeRecursive((UIView *)self);
 }
@@ -103,7 +113,7 @@ static void KioskFabricDidMoveToWindow(id self, SEL _cmd) {
 static IMP gOrigFabricPrepareForRecycle = NULL;
 static void KioskFabricPrepareForRecycle(id self, SEL _cmd) {
     if (gOrigFabricPrepareForRecycle != NULL) {
-        ((void (*)(id, SEL))gOrigFabricPrepareForRecycle)(self, _cmd);
+        KioskCastIMP<void (*)(id, SEL)>(gOrigFabricPrepareForRecycle)(self, _cmd);
     }
     KioskSanitizeRecursive((UIView *)self);
 }
@@ -111,7 +121,7 @@ static void KioskFabricPrepareForRecycle(id self, SEL _cmd) {
 static IMP gOrigFabricUpdateProps = NULL;
 static void KioskFabricUpdateProps(id self, SEL _cmd, const void *props, const void *oldProps) {
     if (gOrigFabricUpdateProps != NULL) {
-        ((void (*)(id, SEL, const void *, const void *))gOrigFabricUpdateProps)(self, _cmd, props, oldProps);
+        KioskCastIMP<void (*)(id, SEL, const void *, const void *)>(gOrigFabricUpdateProps)(self, _cmd, props, oldProps);
     }
     KioskSanitizeRecursive((UIView *)self);
     [KioskHostBridge.shared sanitizeTextInputView:(UIView *)self];
@@ -119,27 +129,27 @@ static void KioskFabricUpdateProps(id self, SEL _cmd, const void *props, const v
 
 static IMP WrapTextFieldDidMove(IMP original) {
     gOrigTextFieldDidMoveToWindow = original;
-    return (IMP)KioskTextFieldDidMoveToWindow;
+    return KioskMakeIMP(KioskTextFieldDidMoveToWindow);
 }
 
 static IMP WrapTextViewDidMove(IMP original) {
     gOrigTextViewDidMoveToWindow = original;
-    return (IMP)KioskTextViewDidMoveToWindow;
+    return KioskMakeIMP(KioskTextViewDidMoveToWindow);
 }
 
 static IMP WrapFabricDidMove(IMP original) {
     gOrigFabricDidMoveToWindow = original;
-    return (IMP)KioskFabricDidMoveToWindow;
+    return KioskMakeIMP(KioskFabricDidMoveToWindow);
 }
 
 static IMP WrapFabricPrepareForRecycle(IMP original) {
     gOrigFabricPrepareForRecycle = original;
-    return (IMP)KioskFabricPrepareForRecycle;
+    return KioskMakeIMP(KioskFabricPrepareForRecycle);
 }
 
 static IMP WrapFabricUpdateProps(IMP original) {
     gOrigFabricUpdateProps = original;
-    return (IMP)KioskFabricUpdateProps;
+    return KioskMakeIMP(KioskFabricUpdateProps);
 }
 
 @implementation KioskFabricTextInputHook

@@ -679,6 +679,16 @@ public struct KioskHostConfig: Sendable {
                 return false
             }
         }
+        if stripped.contains(".") {
+            guard let lastColon = stripped.lastIndex(of: ":") else {
+                return false
+            }
+            let ipv6Prefix = stripped[..<lastColon]
+            let ipv4Suffix = String(stripped[stripped.index(after: lastColon)...])
+            guard !ipv6Prefix.contains("."), isValidStrictIPv4DottedQuad(ipv4Suffix) else {
+                return false
+            }
+        }
         #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         var addr = in6_addr()
         return stripped.withCString { cStr in
@@ -687,6 +697,25 @@ public struct KioskHostConfig: Sendable {
         #else
         return false
         #endif
+    }
+
+    private static func isValidStrictIPv4DottedQuad(_ address: String) -> Bool {
+        let octets = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else {
+            return false
+        }
+        for octet in octets {
+            guard !octet.isEmpty,
+                  octet.utf8.count <= 3,
+                  octet.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
+                  !(octet.utf8.count > 1 && octet.hasPrefix("0")),
+                  let value = Int(octet),
+                  (0...255).contains(value)
+            else {
+                return false
+            }
+        }
+        return true
     }
 
     private static func validateDomainReason(_ domain: String) -> String? {

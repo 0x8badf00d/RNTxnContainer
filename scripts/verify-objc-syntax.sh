@@ -21,8 +21,15 @@ if [[ ! -d "${IOS_RN_DIR}" ]]; then
   exit 1
 fi
 
-mapfile -t HEADERS < <(find "${IOS_RN_DIR}" -type f -name '*.h' | sort)
-mapfile -t SOURCES < <(find "${IOS_RN_DIR}" -type f -name '*.mm' | sort)
+HEADERS=()
+while IFS= read -r file; do
+  [[ -n "${file}" ]] && HEADERS+=("${file}")
+done < <(find "${IOS_RN_DIR}" -type f -name '*.h' | LC_ALL=C sort)
+
+SOURCES=()
+while IFS= read -r file; do
+  [[ -n "${file}" ]] && SOURCES+=("${file}")
+done < <(find "${IOS_RN_DIR}" -type f -name '*.mm' | LC_ALL=C sort)
 
 if [[ ${#HEADERS[@]} -eq 0 ]]; then
   echo "Error: No .h files found under ${IOS_RN_DIR}" >&2
@@ -34,11 +41,18 @@ if [[ ${#SOURCES[@]} -eq 0 ]]; then
   exit 1
 fi
 
+EXTRA_CLANG_FLAGS=()
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Stub-header syntax check targets arm64-apple-ios16.0 while Apple clang++ defaults to the macOS sysroot.
+  EXTRA_CLANG_FLAGS+=(-Wno-incompatible-sysroot)
+fi
+
 echo "==> Verifying ${#HEADERS[@]} pure Objective-C headers (.h) with zero C++/Folly leakage..."
 for header in "${HEADERS[@]}"; do
   rel="${header#${ROOT}/}"
   clang++ \
     --target=arm64-apple-ios16.0 \
+    ${EXTRA_CLANG_FLAGS[@]+"${EXTRA_CLANG_FLAGS[@]}"} \
     -x objective-c \
     -fobjc-arc \
     -Wall -Wextra -Werror \
@@ -53,6 +67,7 @@ for src in "${SOURCES[@]}"; do
   rel="${src#${ROOT}/}"
   clang++ \
     --target=arm64-apple-ios16.0 \
+    ${EXTRA_CLANG_FLAGS[@]+"${EXTRA_CLANG_FLAGS[@]}"} \
     -x objective-c++ \
     -std=c++20 \
     -fobjc-arc \
@@ -69,6 +84,7 @@ for src in "${SOURCES[@]}"; do
   rel="${src#${ROOT}/}"
   clang++ \
     --target=arm64-apple-ios16.0 \
+    ${EXTRA_CLANG_FLAGS[@]+"${EXTRA_CLANG_FLAGS[@]}"} \
     -x objective-c++ \
     -std=c++20 \
     -fobjc-arc \

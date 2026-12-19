@@ -359,7 +359,9 @@ run_node_tier() {
     record_cell "${tier}" "${suite}" "FAIL" "0" "0" "${msg}"
     return 1
   fi
-  mapfile -t test_files < "${list_file}"
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && test_files+=("${line}")
+  done < "${list_file}"
   if [[ "${#test_files[@]}" -eq 0 ]]; then
     local msg="0 .test.mjs files found in ${rel_dir} (non-vacuous guard)"
     printf 'FAIL: %s\n' "${msg}" >&2

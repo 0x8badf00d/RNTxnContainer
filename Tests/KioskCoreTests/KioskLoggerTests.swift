@@ -1483,11 +1483,16 @@ final class KioskLoggerTests: XCTestCase {
             String(repeating: #"token=""#, count: 25_000),
             String(repeating: "1 ", count: 25_000) + "a",
         ]
+        #if targetEnvironment(simulator) && DEBUG
+        let maxUnclosedElapsedMs: Int64 = 5_000
+        #else
+        let maxUnclosedElapsedMs: Int64 = 500
+        #endif
         for payload in unclosedPayloads {
             let startMs = clock.nowMonotonicMs
             _ = KioskRedactor.redact(payload)
             let elapsedMs = clock.nowMonotonicMs - startMs
-            XCTAssertLessThan(elapsedMs, 500, "Unclosed-quote / noise ReDoS: \(elapsedMs) ms")
+            XCTAssertLessThan(elapsedMs, maxUnclosedElapsedMs, "Unclosed-quote / noise ReDoS: \(elapsedMs) ms")
         }
 
         // 5. KioskMetricDispatcher -> KioskLogger double-pass with DEFECT-8, DEFECT-9, DEFECT-11

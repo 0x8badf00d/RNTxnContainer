@@ -325,7 +325,7 @@ final class KioskHostConfigTests: XCTestCase {
     // MARK: - V-08: Custom Redirect URI Rules
 
     func testValidateRejectsInvalidRedirectURIs() {
-        let badRedirects: [URL] = [
+        var badRedirects: [URL] = [
             URL(string: "http://callback.example.com/cb")!,
             URL(string: "https://callback.example.com/cb")!,
             URL(string: "HTTP://callback.example.com/cb")!,
@@ -336,8 +336,6 @@ final class KioskHostConfigTests: XCTestCase {
             URL(string: "vbscript:msgbox(1)")!,
             URL(string: "about:blank")!,
             URL(string: "blob:https://example.com/123")!,
-            URL(string: "123app://callback")!,
-            URL(string: "my_app://callback")!,
             URL(string: "myapp://")!,
             URL(string: "myapp:///")!,
             URL(string: "myapp:")!,
@@ -345,6 +343,13 @@ final class KioskHostConfigTests: XCTestCase {
             URL(string: "myapp://user:pass@callback")!,
             URL(string: "/no-scheme/callback")!,
         ]
+        // Apple Foundation's RFC 3986 parser rejects non-RFC-3986 schemes at URL(string:)
+        // construction time; swift-corelibs-foundation constructs URLs that validate() must reject.
+        for malformedSchemeURI in ["123app://callback", "my_app://callback"] {
+            if let url = URL(string: malformedSchemeURI) {
+                badRedirects.append(url)
+            }
+        }
 
         for badRedirect in badRedirects {
             let config = makeValidConfig(redirectUri: badRedirect)
@@ -570,17 +575,31 @@ final class KioskHostConfigTests: XCTestCase {
             }
         }
 
-        let badRedirectURIs: [URL] = [
-            URL(string: "myapp://cb\r\nX:1")!,
+        var redirectCompsWithRawCRLF = URLComponents(string: "myapp://cb/path")!
+        redirectCompsWithRawCRLF.path = "/path\r\nX:1"
+
+        var redirectCompsWithRawQueryLF = URLComponents(string: "myapp://cb/path")!
+        redirectCompsWithRawQueryLF.query = "q=a\nb"
+
+        var badRedirectURIs: [URL] = [
             URL(string: "myapp://cb/path\r\nX:1")!,
-            URL(string: "myapp://cb\0/path")!,
             URL(string: "myapp://cb/path%0D%0AX:1")!,
             URL(string: "myapp://cb/path%0aX:1")!,
             URL(string: "myapp://cb/path%00evil")!,
             URL(string: "myapp://cb/path%09tab")!,
             URL(string: "myapp://cb/path%7fdel")!,
             URL(string: "myapp://cb/path?q=a\nb")!,
+            redirectCompsWithRawCRLF.url!,
+            redirectCompsWithRawQueryLF.url!,
         ]
+        // Apple Foundation's RFC 3986 parser rejects raw control characters in the authority/host
+        // at URL(string:) construction time; swift-corelibs-foundation constructs a URL that
+        // KioskHostConfig.validate() must still reject.
+        for rawHostControlURI in ["myapp://cb\r\nX:1", "myapp://cb\0/path"] {
+            if let url = URL(string: rawHostControlURI) {
+                badRedirectURIs.append(url)
+            }
+        }
 
         for badRedirect in badRedirectURIs {
             do {
