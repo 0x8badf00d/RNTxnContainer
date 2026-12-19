@@ -48,9 +48,9 @@ public extension KioskTelemetrySink {
 }
 
 public protocol OAuthWebViewPresenter: Sendable {
-    /// Presents a disposable in-process `WKWebView` with `WKWebsiteDataStore.nonPersistent()`,
-    /// restricts navigation strictly to `allowedHosts` (lowercased) and `redirectScheme` (lowercased),
-    /// and destroys/deallocates the `WKWebView` BEFORE returning or throwing.
+    /// Presents an interactive OAuth 2.0 + PKCE SSO session (such as `ASWebAuthenticationSession`),
+    /// restricts authorization initiation to `allowedHosts` (lowercased) and `redirectScheme` (lowercased),
+    /// and cleans up the session before returning or throwing.
     @MainActor
     func authenticate(
         authorizeURL: URL,

@@ -23,7 +23,8 @@ final class PosKioskAppDelegate: KioskAppDelegate {
                 revocationEndpoint: URL(string: "https://pfed.internal.example.com/as/revoke_token.oauth2")!,
                 clientId: "pos-kiosk-ios-public-pkce",
                 redirectUri: URL(string: "poskiosk://oauth/callback")!,
-                scopes: ["openid", "profile", "offline_access"]
+                scopes: ["openid", "profile", "offline_access"],
+                prefersEphemeralWebBrowserSession: false
             ),
             timeclock: .init(
                 statusEndpointUrl: URL(string: "https://timeclock.internal.example.com/v1/shift/status")!,
@@ -48,6 +49,7 @@ final class PosKioskAppDelegate: KioskAppDelegate {
 ```
 
 What `KioskAppDelegate` automatically wires for you:
+- **Standard iOS SSO (`KioskASWebAuthSessionController`)**: uses `ASWebAuthenticationSession` (`AuthenticationServices`) for OAuth 2.0 + PKCE login with Okta, PingFederate, or any OIDC/OAuth 2.0 IdP. Configure `pfed.prefersEphemeralWebBrowserSession` (defaults to `false`) to control Safari SSO session sharing, or override `makeAuthPresenter(config:window:)` to inject a custom `OAuthWebViewPresenter`.
 - **`KioskWindow`**: intercepts touches, hardware keyboard presses, text input changes, and VoiceOver focus to reset the monotonic 60s idle timer (2.5× = 150s when VoiceOver is enabled).
 - **`KioskShellAssembly` & `KioskRCTHostManager`**: manages pre-booted Bridgeless `RCTHost` + `RCTFabricSurface` on `<AttractScreen/>`, 0ms `READY -> ACTIVE` activation, and deterministic non-blocking teardown.
 - **`KioskNetworkHook` & `KioskHTTPRequestHandler`**: enforces exact-host allowlisting, `NO_COOKIES`, scoped `Authorization: Bearer` + `X-Kiosk-Associate-State` injection, `Cache-Control: no-store` on internal APIs, isolated public CDN disk `URLCache`, `3xx` cross-host auth stripping, and single-flight `401` refresh.
@@ -169,7 +171,7 @@ ruby scripts/verify-podspec.rb
 
 ### 2. Build Native iOS Targets (`KioskIOS` & `KioskHost`) in Xcode for iOS Simulator
 ```bash
-# Compile all UIKit / WebKit / Security / AVFoundation adapters for iOS Simulator
+# Compile all UIKit / AuthenticationServices / Security / AVFoundation adapters for iOS Simulator
 xcodebuild build \
   -scheme KioskIOS \
   -destination 'generic/platform=iOS Simulator' \
@@ -197,7 +199,7 @@ open ios/*.xcworkspace
 ```
 
 ### 4. On-Device Smoke Checklist (Physical iPad / Simulator)
-1. **Associate Login:** Verify `KioskLoginViewController` opens an in-process ephemeral `WKWebView` (`WKWebsiteDataStore.nonPersistent()`), completes PKCE login, and pre-boots `<AttractScreen/>`.
+1. **Associate Login:** Verify `KioskLoginViewController` opens standard iOS SSO (`ASWebAuthenticationSession`, compatible with Okta, PingFederate, or any OIDC IdP), honors `pfed.prefersEphemeralWebBrowserSession` (default `false`), completes PKCE login, and pre-boots `<AttractScreen/>`.
 2. **Input Hygiene:** Tap any Fabric `<TextInput>` and confirm autocorrect bar, predictive text, inline predictions (iOS 17+), Writing Tools (iOS 18+), and 3rd-party keyboard globe switcher are all disabled.
 3. **Dirty Customer Reset:** Copy text to clipboard, start a slow API call, tap cancel (`KioskSession.endSession('CANCELED')`), and confirm clipboard is cleared, request is canceled, and next `<AttractScreen/>` boots cleanly with a new `sessionId`.
 4. **App Switcher Privacy Shield:** Swipe up to the app switcher and confirm the opaque privacy shield covers customer PII immediately.

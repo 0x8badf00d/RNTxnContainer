@@ -131,7 +131,8 @@ test('T4_SCEN10_CompleteNativeiOSDeliverablePodspecPrivacyManifestAndObjCARCAudi
 
   // Mandatory security APIs PRESENT (with disabling values for input hygiene)
   const mandatoryPatterns = [
-    { name: 'WKWebsiteDataStore.nonPersistent()', re: /WKWebsiteDataStore\.nonPersistent\s*\(\s*\)/ },
+    { name: 'ASWebAuthenticationSession', re: /\bASWebAuthenticationSession\b/ },
+    { name: 'prefersEphemeralWebBrowserSession', re: /\bprefersEphemeralWebBrowserSession\b/ },
     { name: 'Keychain AfterFirstUnlockThisDeviceOnly', re: /kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly|afterFirstUnlockThisDeviceOnly/ },
     { name: 'Airship isChannelCaptureEnabled = false', re: /isChannelCaptureEnabled\s*=\s*false/ },
     { name: 'UITextInputTraits autocorrectionType disabled', re: /autocorrectionType\s*=\s*(?:\.no\b|UITextAutocorrectionTypeNo\b)/ },
@@ -152,7 +153,7 @@ test('T4_SCEN10_CompleteNativeiOSDeliverablePodspecPrivacyManifestAndObjCARCAudi
 
   // Forbidden APIs ABSENT
   const forbiddenPatterns = [
-    { name: 'ASWebAuthenticationSession', re: /\bASWebAuthenticationSession\b/ },
+    { name: 'WKWebView', re: /\bWKWebView\b/ },
     { name: 'SFSafariViewController', re: /\bSFSafariViewController\b/ },
     { name: 'Global URLProtocol.registerClass', re: /URLProtocol\.registerClass|\[\s*NSURLProtocol\s+registerClass/ },
     { name: 'Blocking waitForCompletion on teardown', re: /\bwaitForCompletion\b/ },

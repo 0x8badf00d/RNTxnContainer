@@ -6,8 +6,8 @@ import FoundationNetworking
 import KioskCore
 #endif
 
-/// Builds PingFederate OAuth 2.0 Authorization Code + PKCE URLs, enforces strict disposable
-/// WebView host/scheme allowlisting, and validates OAuth callback URIs.
+/// Builds OAuth 2.0 Authorization Code + PKCE URLs (Okta, PingFederate, or any OIDC IdP),
+/// enforces strict host/scheme allowlisting, and validates OAuth callback URIs.
 public enum OAuthAuthorizationURLBuilder: Sendable {
     /// Constructs the PingFederate `/as/authorization.oauth2` URL with mandatory `prompt=login`
     /// and RFC 7636 `S256` PKCE parameters.
@@ -45,14 +45,14 @@ public enum OAuthAuthorizationURLBuilder: Sendable {
         return components.url ?? config.authorizationEndpoint
     }
 
-    /// Returns the exact set of lowercased IdP hostnames allowed inside the disposable auth WebView.
+    /// Returns the exact set of lowercased IdP hostnames allowed during interactive OAuth SSO.
     public static func allowedHosts(
         for config: KioskHostConfig.PFedConfig
     ) -> Set<String> {
         config.allowedAuthHosts
     }
 
-    /// Evaluates whether a WebView navigation URL is permitted during interactive associate login.
+    /// Evaluates whether an authorization or callback URL is permitted during interactive associate login.
     ///
     /// Permits:
     /// 1. The configured OAuth callback redirect URI scheme (without userinfo).

@@ -44,7 +44,7 @@ Pod::Spec.new do |s|
   s.frameworks = [
     "Foundation",
     "UIKit",
-    "WebKit",
+    "AuthenticationServices",
     "Security",
     "AVFoundation",
     "CryptoKit"

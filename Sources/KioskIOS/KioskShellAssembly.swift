@@ -33,7 +33,7 @@ public final class KioskShellAssembly: @unchecked Sendable {
 
     public let tokenStore: KeychainTokenStore
     public let crashStore: UserDefaultsCrashRecordStore
-    public let webViewAuthController: KioskWKWebViewAuthController
+    public let authPresenter: any OAuthWebViewPresenter
     public let airship: KioskAirshipAdapter
     public let textInputSanitizer: KioskTextInputSanitizer
     public let sanitizer: KioskOSSanitizer
@@ -60,7 +60,7 @@ public final class KioskShellAssembly: @unchecked Sendable {
     public init(
         config: KioskHostConfig,
         runtimeHost: any CustomerRuntimeHost,
-        presentingViewControllerProvider: @escaping KioskWKWebViewAuthController.PresentingViewControllerProvider,
+        authPresenter: (any OAuthWebViewPresenter)? = nil,
         windowProvider: @escaping KioskOSSanitizer.WindowProvider = {
             UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
@@ -94,11 +94,12 @@ public final class KioskShellAssembly: @unchecked Sendable {
         let crashStore = UserDefaultsCrashRecordStore(suiteName: crashStoreSuiteName)
         self.crashStore = crashStore
 
-        let webViewAuth = KioskWKWebViewAuthController(
-            presentingViewControllerProvider: presentingViewControllerProvider,
-            logger: rootLogger.scoped(category: "KioskIOS.WKWebViewAuth")
+        let resolvedAuthPresenter: any OAuthWebViewPresenter = authPresenter ?? KioskASWebAuthSessionController(
+            presentationAnchorProvider: windowProvider,
+            prefersEphemeralWebBrowserSession: config.pfed.prefersEphemeralWebBrowserSession,
+            logger: rootLogger.scoped(category: "KioskIOS.ASWebAuthSession")
         )
-        self.webViewAuthController = webViewAuth
+        self.authPresenter = resolvedAuthPresenter
 
         let airshipAdapter = KioskAirshipAdapter(
             client: airshipClient,
@@ -128,7 +129,7 @@ public final class KioskShellAssembly: @unchecked Sendable {
             config: config,
             tokenStore: tokenStore,
             transport: sessionProvider.shellTransport,
-            webViewPresenter: webViewAuth,
+            webViewPresenter: resolvedAuthPresenter,
             airship: airshipAdapter,
             clock: clock,
             telemetry: resolvedTelemetry,

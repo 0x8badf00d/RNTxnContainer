@@ -111,6 +111,7 @@ final class KioskHostConfigTests: XCTestCase {
             scopes: ["openid"]
         )
         XCTAssertEqual(pfed.additionalAllowedAuthHosts, [])
+        XCTAssertFalse(pfed.prefersEphemeralWebBrowserSession)
 
         let timeclock = KioskHostConfig.TimeclockConfig(
             statusEndpointUrl: URL(string: "https://ta.example.com/status")!
@@ -181,6 +182,18 @@ final class KioskHostConfigTests: XCTestCase {
             additionalAllowedAuthHosts: ["MFA.Example.COM"]
         )
         XCTAssertEqual(pfed.additionalAllowedAuthHosts, ["MFA.Example.COM"])
+
+        let ephemeralPfed = KioskHostConfig.PFedConfig(
+            issuerUrl: URL(string: "https://sso.example.com")!,
+            authorizationEndpoint: URL(string: "https://sso.example.com/auth")!,
+            tokenEndpoint: URL(string: "https://sso.example.com/token")!,
+            revocationEndpoint: URL(string: "https://sso.example.com/revoke")!,
+            clientId: "cid",
+            redirectUri: URL(string: "kiosk://cb")!,
+            scopes: ["openid"],
+            prefersEphemeralWebBrowserSession: true
+        )
+        XCTAssertTrue(ephemeralPfed.prefersEphemeralWebBrowserSession)
 
         let network = KioskHostConfig.NetworkConfig(
             allowedInternalDomains: ["API.Example.COM"],

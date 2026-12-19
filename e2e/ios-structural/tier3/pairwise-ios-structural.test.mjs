@@ -206,17 +206,22 @@ test('T3_PAIR19_FEAT05_FEAT07_FEAT13_HTTPRequestHandlerAndURLProtocolEnforceNoSt
 });
 
 test('T3_PAIR20_FEAT01_FEAT03_FEAT14_AppDelegateAssemblyWiresNonPersistentAuthAirshipPrivacyManifestAndPodspec', () => {
-  // 1. Disposable WKWebView OAuth (zero ASWebAuthenticationSession / SFSafariViewController)
-  const webViewAuthCode = readStripped('Sources/KioskIOS/KioskWKWebViewAuthController.swift', 'swift');
+  // 1. Standard iOS SSO via ASWebAuthenticationSession (zero WKWebView / SFSafariViewController)
+  const webAuthCode = readStripped('Sources/KioskIOS/KioskASWebAuthSessionController.swift', 'swift');
   assert.match(
-    webViewAuthCode,
-    /WKWebsiteDataStore\.nonPersistent\s*\(\s*\)/,
-    'KioskWKWebViewAuthController must use WKWebsiteDataStore.nonPersistent()',
+    webAuthCode,
+    /\bASWebAuthenticationSession\b/,
+    'KioskASWebAuthSessionController must use ASWebAuthenticationSession',
+  );
+  assert.match(
+    webAuthCode,
+    /\bprefersEphemeralWebBrowserSession\b/,
+    'KioskASWebAuthSessionController must configure prefersEphemeralWebBrowserSession',
   );
   assert.doesNotMatch(
-    webViewAuthCode,
-    /\bASWebAuthenticationSession\b|\bSFSafariViewController\b/,
-    'KioskWKWebViewAuthController must never use ASWebAuthenticationSession or SFSafariViewController',
+    webAuthCode,
+    /\bWKWebView\b|\bSFSafariViewController\b/,
+    'KioskASWebAuthSessionController must never use WKWebView or SFSafariViewController',
   );
 
   // 2. Keychain ThisDeviceOnly persistence
@@ -265,8 +270,13 @@ test('T3_PAIR20_FEAT01_FEAT03_FEAT14_AppDelegateAssemblyWiresNonPersistentAuthAi
   assert.ok(shellAssemblyCode.trim().length > 0, 'Sources/KioskIOS/KioskShellAssembly.swift must be non-empty');
   assert.match(
     shellAssemblyCode,
-    /KioskWKWebViewAuthController|KeychainTokenStore|KioskAirshipAdapter|AssociateAuthController/,
-    'KioskShellAssembly.swift must wire native auth/keychain/Airship adapters',
+    /KioskASWebAuthSessionController/,
+    'KioskShellAssembly.swift must wire KioskASWebAuthSessionController',
+  );
+  assert.match(
+    shellAssemblyCode,
+    /KeychainTokenStore|KioskAirshipAdapter|AssociateAuthController/,
+    'KioskShellAssembly.swift must wire native keychain/Airship/auth adapters',
   );
 
   const appDelegateCode = readStripped('ios/KioskReactNative/KioskAppDelegate.swift', 'swift');

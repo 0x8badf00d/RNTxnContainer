@@ -21,7 +21,8 @@ final class PosKioskAppDelegate: KioskAppDelegate {
                 clientId: "pos-kiosk-ios-public-pkce",
                 redirectUri: URL(string: "poskiosk://oauth/callback")!,
                 scopes: ["openid", "profile", "offline_access"],
-                additionalAllowedAuthHosts: []
+                additionalAllowedAuthHosts: [],
+                prefersEphemeralWebBrowserSession: false
             ),
             timeclock: .init(
                 statusEndpointUrl: URL(string: "https://timeclock.internal.example.com/v1/shift/status")!,

@@ -15,7 +15,7 @@ function readStrippedSwiftDir(relDir) {
   }));
 }
 
-test('T2_FEAT01_05_NoOutOfProcessAuthOrPersistentWebDataStore: Native iOS shell forbids ASWebAuthenticationSession, SFSafariViewController, and WKWebsiteDataStore.default()', () => {
+test('T2_FEAT01_05_StandardIOSAuthForbidsWKWebViewAndSafariVC: Native iOS shell uses ASWebAuthenticationSession and forbids WKWebView, SFSafariViewController, and WKWebsiteDataStore.default()', () => {
   const iosFiles = readStrippedSwiftDir('Sources/KioskIOS');
   const rnSwiftFiles = listFilesRecursive('ios/KioskReactNative', ['.swift']).map((file) => ({
     file,
@@ -24,21 +24,21 @@ test('T2_FEAT01_05_NoOutOfProcessAuthOrPersistentWebDataStore: Native iOS shell 
   const allSwift = [...iosFiles, ...rnSwiftFiles];
   const combined = allSwift.map((entry) => entry.code).join('\n');
 
-  // Positive anchor: disposable in-process WKWebView with nonPersistent() data store must exist
+  // Positive anchor: standard iOS SSO via ASWebAuthenticationSession must exist
   assert.match(
     combined,
-    /\bWKWebView\b/,
-    'Sources/KioskIOS must implement in-process WKWebView associate auth',
+    /\bASWebAuthenticationSession\b/,
+    'Sources/KioskIOS must implement ASWebAuthenticationSession associate auth',
   );
   assert.match(
     combined,
-    /WKWebsiteDataStore\s*\.\s*nonPersistent\s*\(\s*\)/,
-    'Sources/KioskIOS must configure WKWebsiteDataStore.nonPersistent()',
+    /\bprefersEphemeralWebBrowserSession\b/,
+    'Sources/KioskIOS must configure prefersEphemeralWebBrowserSession',
   );
 
-  // Forbidden out-of-process auth & persistent WebView data store APIs
+  // Forbidden embedded WebView & SFSafariViewController auth APIs
   const forbiddenPatterns = [
-    { name: 'ASWebAuthenticationSession', re: /\bASWebAuthenticationSession\b/ },
+    { name: 'WKWebView', re: /\bWKWebView\b/ },
     { name: 'SFSafariViewController', re: /\bSFSafariViewController\b/ },
     { name: 'WKWebsiteDataStore.default()', re: /WKWebsiteDataStore\s*\.\s*default\s*\(\s*\)/ },
   ];

@@ -101,7 +101,7 @@ public enum KioskAuthError: Error, Sendable, Equatable, LocalizedError {
         case .notClockedIn:
             return "Associate is not currently clocked in according to Time & Attendance."
         case .webViewPresentationFailed(let reason):
-            return "Unable to present disposable OAuth WebView: \(reason)."
+            return "Unable to present OAuth SSO session: \(reason)."
         }
     }
 }

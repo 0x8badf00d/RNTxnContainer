@@ -22,52 +22,29 @@ function loadStrippedSwiftSources(relDir) {
 }
 
 test(
-  'T1_FEAT01_05_DisposableWKWebViewNonPersistentAuth: Sources/KioskIOS implements in-process WKWebView with WKWebsiteDataStore.nonPersistent() and strict navigation allowlist',
+  'T1_FEAT01_05_ASWebAuthenticationSessionSSOAuth: Sources/KioskIOS implements standard iOS SSO via AuthenticationServices ASWebAuthenticationSession with configurable prefersEphemeralWebBrowserSession',
   () => {
     const { files, combined } = loadStrippedSwiftSources('Sources/KioskIOS');
 
     assert.match(
       combined,
-      /\bimport\s+WebKit\b/,
-      `Sources/KioskIOS (${files.join(', ')}) must import WebKit for in-process OAuth WKWebView`
+      /\bimport\s+AuthenticationServices\b/,
+      `Sources/KioskIOS (${files.join(', ')}) must import AuthenticationServices for ASWebAuthenticationSession SSO`
     );
     assert.match(
       combined,
-      /\bWKWebView\b/,
-      'Sources/KioskIOS must instantiate in-process WKWebView'
+      /\bASWebAuthenticationSession\b/,
+      'Sources/KioskIOS must instantiate ASWebAuthenticationSession'
     );
     assert.match(
       combined,
-      /WKWebsiteDataStore\.nonPersistent\s*\(\s*\)/,
-      'WKWebView must use WKWebsiteDataStore.nonPersistent() for zero-cookie ephemeral auth'
+      /\bASWebAuthenticationPresentationContextProviding\b/,
+      'Sources/KioskIOS must conform to ASWebAuthenticationPresentationContextProviding'
     );
     assert.match(
       combined,
-      /\bWKNavigationDelegate\b/,
-      'Auth WebView must implement WKNavigationDelegate for strict host/redirect allowlisting'
-    );
-    assert.match(
-      combined,
-      /decidePolicyFor[\s\S]*?navigationAction/,
-      'WKNavigationDelegate must implement decidePolicyFor navigationAction'
-    );
-    assert.match(
-      combined,
-      /\.cancel\b/,
-      'WKNavigationDelegate must cancel disallowed navigation actions'
-    );
-    assert.match(
-      combined,
-      /\.allow\b/,
-      'WKNavigationDelegate must allow allowlisted auth host navigation'
-    );
-    assert.ok(
-      /\bWKUIDelegate\b|createWebViewWith|targetFrame\s*==\s*nil/.test(combined),
-      'Auth WebView must block popups via WKUIDelegate/createWebViewWith or targetFrame == nil check'
-    );
-    assert.ok(
-      /removeFromSuperview\s*\(\s*\)|navigationDelegate\s*=\s*nil/.test(combined),
-      'Auth WebView must destroy/detach itself immediately on redirect completion'
+      /\bprefersEphemeralWebBrowserSession\b/,
+      'ASWebAuthenticationSession presenter must configure prefersEphemeralWebBrowserSession'
     );
     assert.match(
       combined,

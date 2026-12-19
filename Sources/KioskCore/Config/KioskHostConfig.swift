@@ -17,6 +17,7 @@ public struct KioskHostConfig: Sendable {
         public let redirectUri: URL
         public let scopes: [String]
         public let additionalAllowedAuthHosts: [String]
+        public let prefersEphemeralWebBrowserSession: Bool
 
         public init(
             issuerUrl: URL,
@@ -26,7 +27,8 @@ public struct KioskHostConfig: Sendable {
             clientId: String,
             redirectUri: URL,
             scopes: [String],
-            additionalAllowedAuthHosts: [String] = []
+            additionalAllowedAuthHosts: [String] = [],
+            prefersEphemeralWebBrowserSession: Bool = false
         ) {
             self.issuerUrl = issuerUrl
             self.authorizationEndpoint = authorizationEndpoint
@@ -36,9 +38,10 @@ public struct KioskHostConfig: Sendable {
             self.redirectUri = redirectUri
             self.scopes = scopes
             self.additionalAllowedAuthHosts = additionalAllowedAuthHosts
+            self.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
         }
 
-        /// Lowercased set of hosts permitted during the interactive OAuth WebView flow
+        /// Lowercased set of hosts permitted during the interactive OAuth SSO flow
         /// (`issuerUrl` host + `authorizationEndpoint` host + `additionalAllowedAuthHosts`).
         public var allowedAuthHosts: Set<String> {
             var hosts = Set<String>()

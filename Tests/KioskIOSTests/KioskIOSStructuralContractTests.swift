@@ -6,7 +6,7 @@ import XCTest
 final class KioskIOSStructuralContractTests: XCTestCase {
     private static let expectedImplementationFiles: [String] = [
         "KeychainTokenStore.swift",
-        "KioskWKWebViewAuthController.swift",
+        "KioskASWebAuthSessionController.swift",
         "KioskURLSessionTransport.swift",
         "KioskNetworkingSessionProvider.swift",
         "KioskURLProtocol.swift",
@@ -92,7 +92,7 @@ final class KioskIOSStructuralContractTests: XCTestCase {
             ("URLSession.shared", #"URLSession\s*\.\s*shared\b"#),
             ("URLCache.shared", #"URLCache\s*\.\s*shared\b|\bsharedURLCache\b"#),
             ("HTTPCookieStorage.shared", #"HTTPCookieStorage\s*\.\s*shared\b|\bsharedHTTPCookieStorage\b"#),
-            ("ASWebAuthenticationSession", #"\bASWebAuthenticationSession\b"#),
+            ("WKWebView", #"\bWKWebView\b"#),
             ("SFSafariViewController", #"\bSFSafariViewController\b"#),
             ("WKWebsiteDataStore.default()", #"WKWebsiteDataStore\s*\.\s*default\s*\(\s*\)"#),
             ("kSecAttrAccessibleAlways", #"\bkSecAttrAccessibleAlways(?:ThisDeviceOnly)?\b"#),
@@ -148,13 +148,12 @@ final class KioskIOSStructuralContractTests: XCTestCase {
         XCTAssertTrue(keychain.contains("SecItemCopyMatching"))
         XCTAssertTrue(keychain.contains("SecItemDelete"))
 
-        let webView = try readSource("KioskWKWebViewAuthController.swift")
-        XCTAssertTrue(webView.contains("WKWebsiteDataStore.nonPersistent()"))
-        XCTAssertTrue(webView.contains("WKNavigationDelegate"))
-        XCTAssertTrue(webView.contains("WKUIDelegate"))
-        XCTAssertTrue(webView.contains("removeFromSuperview()"))
-        XCTAssertTrue(webView.contains("webViewWebContentProcessDidTerminate("))
-        XCTAssertTrue(webView.contains("isBeingPresented"))
+        let webAuth = try readSource("KioskASWebAuthSessionController.swift")
+        XCTAssertTrue(webAuth.contains("import AuthenticationServices"))
+        XCTAssertTrue(webAuth.contains("ASWebAuthenticationSession"))
+        XCTAssertTrue(webAuth.contains("ASWebAuthenticationPresentationContextProviding"))
+        XCTAssertTrue(webAuth.contains("prefersEphemeralWebBrowserSession"))
+        XCTAssertTrue(webAuth.contains("ASWebAuthenticationSessionError.canceledLogin"))
 
         let airship = try readSource("KioskAirshipAdapter.swift")
         XCTAssertTrue(airship.contains("isChannelCaptureEnabled = false"))

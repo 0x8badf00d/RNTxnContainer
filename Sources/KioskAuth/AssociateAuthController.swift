@@ -9,7 +9,7 @@ import KioskCore
 /// Tier 1 Associate Authentication Coordinator conforming to `AssociateAuthControlling`
 /// (and `AccessTokenProvider`).
 ///
-/// Orchestrates disposable `WKWebView` OAuth 2.0 Authorization Code + PKCE login,
+/// Orchestrates standard SSO OAuth 2.0 Authorization Code + PKCE login,
 /// PingFederate token exchange, JWT claims parsing, Keychain persistence, Airship
 /// associate binding/reset, optional `deviceBindEndpointUrl` bind/unbind, online token
 /// revocation with max-1 offline `PendingRevocationQueue` fallback, boot-time token sweep,

@@ -57,6 +57,15 @@ open class KioskAppDelegate: UIResponder, UIApplicationDelegate {
         nil
     }
 
+    /// Optional custom OAuth/SSO presenter. Defaults to `KioskASWebAuthSessionController`
+    /// configured with `config.pfed.prefersEphemeralWebBrowserSession`.
+    open func makeAuthPresenter(
+        config: KioskHostConfig,
+        window: UIWindow
+    ) -> (any OAuthWebViewPresenter)? {
+        nil
+    }
+
     // MARK: - UIApplicationDelegate
 
     open func application(
@@ -92,9 +101,7 @@ open class KioskAppDelegate: UIResponder, UIApplicationDelegate {
             let shellAssembly = try KioskShellAssembly(
                 config: config,
                 runtimeHost: hostManager,
-                presentingViewControllerProvider: { [weak window] in
-                    window?.rootViewController
-                },
+                authPresenter: makeAuthPresenter(config: config, window: window),
                 windowProvider: { [weak window] in
                     window
                 },

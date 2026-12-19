@@ -7,7 +7,7 @@ Production-grade **Native iOS Kiosk Session Isolation Platform (v3.0)** for Reac
 | Layer | Modules / Paths | Responsibility |
 |---|---|---|
 | **Layer 1: Pure Swift Core** (Linux + iOS SwiftPM) | `Sources/KioskCore`, `KioskAuth`, `KioskTimeclock`, `KioskNetworking`, `KioskLifecycle`, `KioskVerification` | `KioskHostConfig` + validation, RFC 7636 PKCE OAuth, single-flight `401` refresh, max-1 offline revocation queue, 2s-coalesced T&A shift sync & 15m monotonic offline fail-closed, exact-host allowlist + `3xx` auth stripping + `SessionTag` cancellation, two-tier state machine, non-extendable 90s EMV hold watchdog, reboot-safe 3-in-30s crash circuit breaker, `KioskHost` peripheral API, `SandboxSnapshotVerifier`. |
-| **Layer 2: Native iOS Platform Adapters** (`#if os(iOS) && canImport(UIKit)`) | `Sources/KioskIOS` | `KeychainTokenStore` (`ThisDeviceOnly`), disposable `WKWebView` (`WKWebsiteDataStore.nonPersistent()`), 3-way split `URLSession`s + `KioskURLProtocol`, `KioskAirshipAdapter` (`isChannelCaptureEnabled = false`), `KioskTextInputSanitizer` (8 traits + iOS 17/18) + `KioskOSSanitizer` (privacy shield, clipboard, TTS), `KioskWindow`, 2-screen native shell (`KioskLoginViewController`, `KioskLaneClosedViewController`), `KioskShellAssembly`. |
+| **Layer 2: Native iOS Platform Adapters** (`#if os(iOS) && canImport(UIKit)`) | `Sources/KioskIOS` | `KeychainTokenStore` (`ThisDeviceOnly`), standard iOS SSO via `KioskASWebAuthSessionController` (`ASWebAuthenticationSession` with configurable `prefersEphemeralWebBrowserSession`, default `false`), 3-way split `URLSession`s + `KioskURLProtocol`, `KioskAirshipAdapter` (`isChannelCaptureEnabled = false`), `KioskTextInputSanitizer` (8 traits + iOS 17/18) + `KioskOSSanitizer` (privacy shield, clipboard, TTS), `KioskWindow`, 2-screen native shell (`KioskLoginViewController`, `KioskLaneClosedViewController`), `KioskShellAssembly`. |
 | **Layer 3: RN Bridgeless ObjC++ Bridge & JS/TS Package** | `ios/KioskReactNative`, `src/`, `KioskHost.podspec`, `react-native.config.js` | `KioskAppDelegate`, `KioskRCTHostManager`, `KioskRCTHostAdapter` + `RetiringHostReaper`, `KioskHTTPRequestHandler` (`handlerPriority = 10`), `KioskNetworkHook`, `KioskFatalErrorBridge`, `KioskFabricTextInputHook`, synchronous zero-deadlock TurboModules (`RCTKioskAssociate`, `RCTKioskConfig`, `RCTKioskSession` with `boundSessionId` fencing), in-memory `AsyncStorage` & `MMKV` (v3+v4) shims, `withKioskHost` Metro guardrail, CI lockfile check. |
 
 ## Verification Commands (Linux & macOS)
@@ -43,7 +43,7 @@ node scripts/check-kiosk-lockfile.mjs --podfile-lock __tests__/fixtures/Podfile.
 On a local macOS machine with Xcode 16+ installed:
 
 ```bash
-# Build native iOS UIKit/WebKit/Security adapters for iOS Simulator
+# Build native iOS UIKit/AuthenticationServices/Security adapters for iOS Simulator
 xcodebuild build \
   -scheme KioskIOS \
   -destination 'generic/platform=iOS Simulator' \
