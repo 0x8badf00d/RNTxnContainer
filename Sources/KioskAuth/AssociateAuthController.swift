@@ -29,6 +29,7 @@ public actor AssociateAuthController: AssociateAuthControlling {
 
     private var isLoginInProgress: Bool = false
     private var activeProfile: AssociateProfile?
+    private var loginGeneration: UInt64 = 0
 
     public init(
         config: KioskHostConfig,
@@ -82,10 +83,17 @@ public actor AssociateAuthController: AssociateAuthControlling {
         isLoginInProgress = true
         defer { isLoginInProgress = false }
 
+        loginGeneration &+= 1
+        let expectedGeneration = loginGeneration
+
         // Best-effort drain of any offline-queued revocation token from a prior associate.
         _ = await pendingRevocationQueue.flushIfPresent(config: config.pfed, transport: transport)
 
         do {
+            guard loginGeneration == expectedGeneration else {
+                throw KioskAuthError.staleAuthGeneration
+            }
+
             let pkce = PKCEGenerator.generate()
             let authorizeURL = OAuthAuthorizationURLBuilder.buildAuthorizeURL(
                 config: config.pfed,
@@ -100,6 +108,10 @@ public actor AssociateAuthController: AssociateAuthControlling {
                 redirectScheme: redirectScheme
             )
 
+            guard loginGeneration == expectedGeneration else {
+                throw KioskAuthError.staleAuthGeneration
+            }
+
             let authorizationCode = try OAuthAuthorizationURLBuilder.parseCallback(
                 url: callbackURL,
                 expectedState: pkce.state,
@@ -111,6 +123,11 @@ public actor AssociateAuthController: AssociateAuthControlling {
                 codeVerifier: pkce.codeVerifier
             )
 
+            guard loginGeneration == expectedGeneration else {
+                await revokeOrEnqueueSupersededRefreshToken(tokens.refreshToken)
+                throw KioskAuthError.staleAuthGeneration
+            }
+
             let profile: AssociateProfile
             do {
                 profile = try JWTClaimsParser.parseAssociateProfile(
@@ -120,17 +137,16 @@ public actor AssociateAuthController: AssociateAuthControlling {
                 )
             } catch {
                 // Best-effort revoke newly issued refresh token if JWT claims parsing failed.
-                if let rt = tokens.refreshToken, !rt.isEmpty {
-                    _ = await PendingRevocationQueue.sendRevocationRequest(
-                        refreshToken: rt,
-                        config: config.pfed,
-                        transport: transport
-                    )
-                }
+                await revokeOrEnqueueSupersededRefreshToken(tokens.refreshToken)
                 throw error
             }
 
             try await tokenManager.installTokens(tokens)
+            guard loginGeneration == expectedGeneration else {
+                await tokenManager.invalidateSession()
+                await revokeOrEnqueueSupersededRefreshToken(tokens.refreshToken)
+                throw KioskAuthError.staleAuthGeneration
+            }
             activeProfile = profile
 
             // Associate Airship named user & optional device bind endpoint (non-fatal if push/bind fails).
@@ -140,8 +156,16 @@ public actor AssociateAuthController: AssociateAuthControlling {
                 logger.warning("Airship identifyAssociate failed during login; continuing with polling fallback")
             }
 
+            guard loginGeneration == expectedGeneration else {
+                try? await airship.resetAssociate()
+                throw KioskAuthError.staleAuthGeneration
+            }
+
             if let bindEndpoint = config.timeclock.deviceBindEndpointUrl {
                 let channelId = await airship.channelId ?? ""
+                guard loginGeneration == expectedGeneration else {
+                    throw KioskAuthError.staleAuthGeneration
+                }
                 await sendDeviceBindRequest(
                     url: bindEndpoint,
                     action: "bind",
@@ -149,6 +173,9 @@ public actor AssociateAuthController: AssociateAuthControlling {
                     channelId: channelId,
                     accessToken: tokens.accessToken
                 )
+                guard loginGeneration == expectedGeneration else {
+                    throw KioskAuthError.staleAuthGeneration
+                }
             }
 
             telemetry?.emit(
@@ -170,6 +197,7 @@ public actor AssociateAuthController: AssociateAuthControlling {
     }
 
     public func logoutAndRevoke(reason: String) async {
+        loginGeneration &+= 1
         let existingTokens = try? tokenStore.loadTokens()
         let previousProfile = activeProfile
         activeProfile = nil
@@ -248,6 +276,7 @@ public actor AssociateAuthController: AssociateAuthControlling {
     }
 
     public func performBootTokenSweep() async {
+        loginGeneration &+= 1
         activeProfile = nil
         let orphanedRefreshToken = (try? tokenStore.loadTokens())?
             .refreshToken?
@@ -278,6 +307,21 @@ public actor AssociateAuthController: AssociateAuthControlling {
     }
 
     // MARK: - Private Helpers
+
+    private func revokeOrEnqueueSupersededRefreshToken(_ rawRefreshToken: String?) async {
+        guard let refreshToken = rawRefreshToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !refreshToken.isEmpty else {
+            return
+        }
+        let outcome = await PendingRevocationQueue.sendRevocationRequest(
+            refreshToken: refreshToken,
+            config: config.pfed,
+            transport: transport
+        )
+        if case .transientFailure = outcome {
+            pendingRevocationQueue.enqueue(refreshToken)
+        }
+    }
 
     private func exchangeAuthorizationCode(
         code: String,

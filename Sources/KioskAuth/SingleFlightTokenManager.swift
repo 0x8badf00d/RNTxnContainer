@@ -381,18 +381,7 @@ internal enum OAuthTokenResponseParser: Sendable {
             scope = fallbackScope
         }
 
-        let expiresInSec: Int64
-        if let intVal = dict["expires_in"] as? Int64 {
-            expiresInSec = max(0, intVal)
-        } else if let intVal = dict["expires_in"] as? Int {
-            expiresInSec = max(0, Int64(intVal))
-        } else if let doubleVal = dict["expires_in"] as? Double {
-            expiresInSec = max(0, Int64(doubleVal))
-        } else if let strVal = dict["expires_in"] as? String, let parsed = Int64(strVal) {
-            expiresInSec = max(0, parsed)
-        } else {
-            expiresInSec = defaultExpiresInSec
-        }
+        let expiresInSec = parseExpiresIn(dict["expires_in"], defaultExpiresInSec: defaultExpiresInSec)
 
         let (deltaMs, mulOverflow) = expiresInSec.multipliedReportingOverflow(by: 1_000)
         let expiresAtMonotonicMs: Int64
@@ -420,6 +409,52 @@ internal enum OAuthTokenResponseParser: Sendable {
         if let rawText = String(data: data, encoding: .utf8) {
             return rawText.lowercased().contains("invalid_grant")
         }
+        return false
+    }
+
+    private static func parseExpiresIn(_ raw: Any?, defaultExpiresInSec: Int64) -> Int64 {
+        guard let raw, !isJSONBoolean(raw) else {
+            return defaultExpiresInSec
+        }
+        if let intVal = raw as? Int64 {
+            return max(0, intVal)
+        }
+        if let intVal = raw as? Int {
+            return max(0, Int64(intVal))
+        }
+        if let doubleVal = raw as? Double {
+            guard doubleVal.isFinite else {
+                return defaultExpiresInSec
+            }
+            if doubleVal <= 0 {
+                return 0
+            }
+            if doubleVal >= Double(Int64.max) {
+                return Int64.max
+            }
+            return Int64(doubleVal)
+        }
+        if let strVal = raw as? String,
+           let parsed = Int64(strVal.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return max(0, parsed)
+        }
+        return defaultExpiresInSec
+    }
+
+    private static func isJSONBoolean(_ value: Any) -> Bool {
+        if type(of: value) == Bool.self {
+            return true
+        }
+        #if canImport(ObjectiveC)
+        if let number = value as? NSNumber {
+            return CFGetTypeID(number) == CFBooleanGetTypeID()
+        }
+        #else
+        if let number = value as? NSNumber {
+            let objCType = String(cString: number.objCType)
+            return objCType == "c" || objCType == "B"
+        }
+        #endif
         return false
     }
 }

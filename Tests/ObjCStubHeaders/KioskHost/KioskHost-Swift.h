@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSString *)currentCustomerSessionId;
 
 - (void)requestAssociateLogout;
+- (void)requestAssociateLogoutWithBoundSessionId:(NSString *)boundSessionId;
 - (void)endSessionWithReason:(NSString *)reason boundSessionId:(NSString *)boundSessionId;
 - (void)setHoldTeardown:(BOOL)active boundSessionId:(NSString *)boundSessionId;
 - (void)notifyActivityWithBoundSessionId:(NSString *)boundSessionId;

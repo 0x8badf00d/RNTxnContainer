@@ -90,27 +90,47 @@ public enum OAuthAuthorizationURLBuilder: Sendable {
         return allowedHosts(for: config).contains(host)
     }
 
-    /// Returns `true` when `url` matches the configured OAuth redirect URI's scheme (and host/path if specified).
+    /// Returns `true` when `url` matches the configured OAuth redirect URI's scheme, port, and host/path if specified,
+    /// while rejecting any embedded userinfo.
     public static func isCallbackURL(
         _ url: URL,
         config: KioskHostConfig.PFedConfig
     ) -> Bool {
-        guard let urlScheme = url.scheme?.lowercased(),
-              let redirectScheme = config.redirectUri.scheme?.lowercased(),
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let redirectComponents = URLComponents(url: config.redirectUri, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+
+        // Reject any embedded userinfo (decoded or percent-encoded) to prevent URL authority spoofing.
+        if components.user != nil
+            || components.password != nil
+            || components.percentEncodedUser != nil
+            || components.percentEncodedPassword != nil
+            || url.user != nil
+            || url.password != nil {
+            return false
+        }
+
+        guard let urlScheme = components.scheme?.lowercased(),
+              let redirectScheme = redirectComponents.scheme?.lowercased(),
               !redirectScheme.isEmpty,
               urlScheme == redirectScheme else {
             return false
         }
 
-        if let expectedHost = config.redirectUri.host?.lowercased(), !expectedHost.isEmpty {
-            guard url.host?.lowercased() == expectedHost else {
+        if let expectedHost = redirectComponents.host?.lowercased(), !expectedHost.isEmpty {
+            guard components.host?.lowercased() == expectedHost else {
                 return false
             }
         }
 
-        let expectedPath = config.redirectUri.path
+        guard components.port == redirectComponents.port else {
+            return false
+        }
+
+        let expectedPath = redirectComponents.path
         if !expectedPath.isEmpty && expectedPath != "/" {
-            guard url.path == expectedPath else {
+            guard components.path == expectedPath else {
                 return false
             }
         }

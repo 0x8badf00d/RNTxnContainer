@@ -16,12 +16,29 @@
 @end
 #endif
 
-@implementation RCTKioskAssociate
+@implementation RCTKioskAssociate {
+    NSString *_boundSessionId;
+}
 
 RCT_EXPORT_MODULE(KioskAssociate)
 
 + (BOOL)requiresMainQueueSetup {
     return NO;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        NSString *activeSessionId = [KioskHostBridge.shared currentCustomerSessionId];
+        _boundSessionId = activeSessionId.length > 0
+            ? [activeSessionId copy]
+            : [[NSUUID UUID].UUIDString copy];
+    }
+    return self;
+}
+
+- (NSString *)boundSessionId {
+    return _boundSessionId;
 }
 
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getAssociateProfile) {
@@ -39,7 +56,7 @@ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getAssociateProfile) {
 }
 
 RCT_EXPORT_METHOD(requestAssociateLogout) {
-    [KioskHostBridge.shared requestAssociateLogout];
+    [KioskHostBridge.shared requestAssociateLogoutWithBoundSessionId:_boundSessionId];
 }
 
 #ifdef RCT_NEW_ARCH_ENABLED

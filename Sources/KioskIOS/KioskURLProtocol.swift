@@ -19,24 +19,34 @@ import KioskNetworking
 /// - `Cache-Control: no-store` and `.notAllowed` cache storage policy on internal API responses.
 @available(iOS 16.0, *)
 public final class KioskURLProtocol: URLProtocol {
+    public static let defaultMaxStreamBodyBytes: Int = 16 * 1024 * 1024
+
     public struct RuntimeConfiguration: Sendable {
         public let policyEngine: CustomerNetworkPolicyEngine
         public let allowlistPolicy: DomainAllowlistPolicy
         public let maxRetryBodyBytes: Int
+        public let maxStreamBodyBytes: Int
 
         public init(
             policyEngine: CustomerNetworkPolicyEngine,
             allowlistPolicy: DomainAllowlistPolicy,
-            maxRetryBodyBytes: Int = ReplayableBodyClassifier.defaultMaxRetryBodyBytes
+            maxRetryBodyBytes: Int = ReplayableBodyClassifier.defaultMaxRetryBodyBytes,
+            maxStreamBodyBytes: Int = KioskURLProtocol.defaultMaxStreamBodyBytes
         ) {
             self.policyEngine = policyEngine
             self.allowlistPolicy = allowlistPolicy
             self.maxRetryBodyBytes = maxRetryBodyBytes
+            self.maxStreamBodyBytes = maxStreamBodyBytes
         }
     }
 
     private struct WeakProtocolBox: @unchecked Sendable {
         weak var value: KioskURLProtocol?
+    }
+
+    private struct LifecycleState: Sendable {
+        var isStopped: Bool = false
+        var task: Task<Void, Never>? = nil
     }
 
     private enum StreamReadOutcome {
@@ -48,18 +58,20 @@ public final class KioskURLProtocol: URLProtocol {
     private static let handledPropertyKey = "com.internal.kioskhost.urlprotocol.handled"
     private static let configurationBox = LockedBox<RuntimeConfiguration?>(nil)
 
-    private let activeTaskBox = LockedBox<Task<Void, Never>?>(nil)
+    private let lifecycleBox = LockedBox<LifecycleState>(LifecycleState())
 
     public static func configure(
         policyEngine: CustomerNetworkPolicyEngine,
         allowlistPolicy: DomainAllowlistPolicy,
-        maxRetryBodyBytes: Int = ReplayableBodyClassifier.defaultMaxRetryBodyBytes
+        maxRetryBodyBytes: Int = ReplayableBodyClassifier.defaultMaxRetryBodyBytes,
+        maxStreamBodyBytes: Int = KioskURLProtocol.defaultMaxStreamBodyBytes
     ) {
         configurationBox.write(
             RuntimeConfiguration(
                 policyEngine: policyEngine,
                 allowlistPolicy: allowlistPolicy,
-                maxRetryBodyBytes: maxRetryBodyBytes
+                maxRetryBodyBytes: maxRetryBodyBytes,
+                maxStreamBodyBytes: maxStreamBodyBytes
             )
         )
     }
@@ -88,12 +100,18 @@ public final class KioskURLProtocol: URLProtocol {
 
     public override func startLoading() {
         guard let config = Self.configurationBox.read() else {
-            client?.urlProtocol(self, didFailWithError: KioskNetworkError.authenticationUnavailable)
+            consumeTerminalClientDelivery()?.urlProtocol(
+                self,
+                didFailWithError: KioskNetworkError.authenticationUnavailable
+            )
             return
         }
 
         guard let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: KioskNetworkError.invalidURL)
+            consumeTerminalClientDelivery()?.urlProtocol(
+                self,
+                didFailWithError: KioskNetworkError.invalidURL
+            )
             return
         }
 
@@ -102,6 +120,7 @@ public final class KioskURLProtocol: URLProtocol {
 
         let executionTask = Task {
             guard let proto = protocolBox.value else { return }
+            guard !Task.isCancelled, !proto.lifecycleBox.read(\.isStopped) else { return }
             do {
                 let httpRequest: HTTPRequest
                 if initialClassification == .blocked {
@@ -113,12 +132,14 @@ public final class KioskURLProtocol: URLProtocol {
                     httpRequest = try Self.buildHTTPRequest(
                         from: proto.request,
                         url: url,
-                        maxRetryBodyBytes: config.maxRetryBodyBytes
+                        maxRetryBodyBytes: config.maxRetryBodyBytes,
+                        maxStreamBodyBytes: config.maxStreamBodyBytes
                     )
                 }
 
+                guard !Task.isCancelled, !proto.lifecycleBox.read(\.isStopped) else { return }
                 let response = try await config.policyEngine.execute(httpRequest)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !proto.lifecycleBox.read(\.isStopped) else { return }
 
                 let finalClassification = config.allowlistPolicy.classify(url: response.finalURL)
                 let shouldPreventCaching = initialClassification != .publicAssetDomain
@@ -141,7 +162,7 @@ public final class KioskURLProtocol: URLProtocol {
                     httpVersion: "HTTP/1.1",
                     headerFields: responseHeaders
                 ) else {
-                    proto.client?.urlProtocol(
+                    proto.consumeTerminalClientDelivery()?.urlProtocol(
                         proto,
                         didFailWithError: KioskNetworkError.transportFailure(
                             reason: "Failed to construct HTTPURLResponse."
@@ -150,28 +171,68 @@ public final class KioskURLProtocol: URLProtocol {
                     return
                 }
 
-                proto.client?.urlProtocol(
+                guard let activeClient = proto.activeClient() else { return }
+                activeClient.urlProtocol(
                     proto,
                     didReceive: httpURLResponse,
                     cacheStoragePolicy: cachePolicy
                 )
                 if !response.body.isEmpty {
-                    proto.client?.urlProtocol(proto, didLoad: response.body)
+                    guard let activeClient = proto.activeClient() else { return }
+                    activeClient.urlProtocol(proto, didLoad: response.body)
                 }
-                proto.client?.urlProtocolDidFinishLoading(proto)
+                proto.consumeTerminalClientDelivery()?.urlProtocolDidFinishLoading(proto)
             } catch is CancellationError {
-                proto.client?.urlProtocol(proto, didFailWithError: URLError(.cancelled))
+                // Only report cancellation if stopLoading() has not already terminated this protocol.
+                proto.consumeTerminalClientDelivery()?.urlProtocol(
+                    proto,
+                    didFailWithError: URLError(.cancelled)
+                )
             } catch {
-                proto.client?.urlProtocol(proto, didFailWithError: error)
+                proto.consumeTerminalClientDelivery()?.urlProtocol(
+                    proto,
+                    didFailWithError: error
+                )
             }
         }
 
-        activeTaskBox.write(executionTask)
+        let alreadyStopped = lifecycleBox.withLock { state -> Bool in
+            if state.isStopped {
+                return true
+            }
+            state.task = executionTask
+            return false
+        }
+        if alreadyStopped {
+            executionTask.cancel()
+        }
     }
 
     public override func stopLoading() {
-        let task = activeTaskBox.exchange(nil)
+        let task = lifecycleBox.withLock { state -> Task<Void, Never>? in
+            state.isStopped = true
+            let current = state.task
+            state.task = nil
+            return current
+        }
         task?.cancel()
+    }
+
+    private func activeClient() -> (any URLProtocolClient)? {
+        guard !lifecycleBox.read(\.isStopped) else { return nil }
+        return client
+    }
+
+    private func consumeTerminalClientDelivery() -> (any URLProtocolClient)? {
+        let shouldDeliver = lifecycleBox.withLock { state -> Bool in
+            if state.isStopped {
+                return false
+            }
+            state.isStopped = true
+            state.task = nil
+            return true
+        }
+        return shouldDeliver ? client : nil
     }
 
     // MARK: - Body Classification & Conversion
@@ -179,13 +240,16 @@ public final class KioskURLProtocol: URLProtocol {
     private static func buildHTTPRequest(
         from urlRequest: URLRequest,
         url: URL,
-        maxRetryBodyBytes: Int
+        maxRetryBodyBytes: Int,
+        maxStreamBodyBytes: Int
     ) throws -> HTTPRequest {
         let headers = urlRequest.allHTTPHeaderFields ?? [:]
         let contentLengthHeader = headers.first { $0.key.caseInsensitiveCompare("Content-Length") == .orderedSame }?.value
         let contentLength = contentLengthHeader
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap(Int.init)
+
+        let effectiveStreamCeiling = max(0, maxStreamBodyBytes)
 
         let bodyData: Data?
         let isOneShot: Bool
@@ -200,20 +264,13 @@ public final class KioskURLProtocol: URLProtocol {
             bodyData = directBody
             isOneShot = !replayability.isReplayable
         } else if let stream = urlRequest.httpBodyStream {
-            if maxRetryBodyBytes <= 0 || (contentLength != nil && (contentLength! < 0 || contentLength! > maxRetryBodyBytes)) {
-                // Declared Content-Length exceeds maxRetryBodyBytes: never buffer stream into RAM.
-                _ = ReplayableBodyClassifier.classify(
-                    body: nil,
-                    hasStream: true,
-                    contentLength: contentLength,
-                    maxRetryBodyBytes: maxRetryBodyBytes
-                )
+            if let contentLength, contentLength < 0 || contentLength > effectiveStreamCeiling {
                 throw KioskNetworkError.transportFailure(
-                    reason: "Streaming request body exceeds maximum buffer limit (\(maxRetryBodyBytes) bytes) and is classified as one-shot."
+                    reason: "Streaming request body exceeds maximum streaming ceiling (\(effectiveStreamCeiling) bytes)."
                 )
             }
 
-            switch readStream(stream, maxReplayableBytes: maxRetryBodyBytes) {
+            switch readStream(stream, maxBytes: effectiveStreamCeiling) {
             case .buffered(let buffered):
                 let replayability = ReplayableBodyClassifier.classify(
                     body: buffered,
@@ -224,14 +281,8 @@ public final class KioskURLProtocol: URLProtocol {
                 bodyData = buffered.isEmpty ? nil : buffered
                 isOneShot = !replayability.isReplayable
             case .exceededLimit:
-                _ = ReplayableBodyClassifier.classify(
-                    body: nil,
-                    hasStream: true,
-                    contentLength: contentLength,
-                    maxRetryBodyBytes: maxRetryBodyBytes
-                )
                 throw KioskNetworkError.transportFailure(
-                    reason: "Streaming request body exceeded maximum buffer limit (\(maxRetryBodyBytes) bytes) and is classified as one-shot."
+                    reason: "Streaming request body exceeded maximum streaming ceiling (\(effectiveStreamCeiling) bytes)."
                 )
             case .readError:
                 throw KioskNetworkError.transportFailure(
@@ -252,7 +303,7 @@ public final class KioskURLProtocol: URLProtocol {
         )
     }
 
-    private static func readStream(_ stream: InputStream, maxReplayableBytes: Int) -> StreamReadOutcome {
+    private static func readStream(_ stream: InputStream, maxBytes: Int) -> StreamReadOutcome {
         stream.open()
         defer { stream.close() }
 
@@ -268,10 +319,10 @@ public final class KioskURLProtocol: URLProtocol {
             if readCount == 0 {
                 break
             }
-            data.append(buffer, count: readCount)
-            if data.count > maxReplayableBytes {
+            if data.count + readCount > maxBytes {
                 return .exceededLimit
             }
+            data.append(buffer, count: readCount)
         }
         return .buffered(data)
     }

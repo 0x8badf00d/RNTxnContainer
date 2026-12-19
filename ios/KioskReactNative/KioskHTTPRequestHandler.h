@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// - Accurate `isOneShotBody` classification and pre-queue `SessionTag` cancellation.
 @interface KioskHTTPRequestHandler : NSObject <RCTURLRequestHandler>
 
+@property (nonatomic, readonly, copy) NSString *boundSessionId;
+
 @end
 
 NS_ASSUME_NONNULL_END

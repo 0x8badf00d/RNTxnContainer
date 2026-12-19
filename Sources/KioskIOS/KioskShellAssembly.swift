@@ -260,9 +260,10 @@ public final class KioskShellAssembly: @unchecked Sendable {
 
         let sweepResult = await bootSweepCoordinator.performBootSweep()
 
-        if crashBreaker.isTripped() {
-            await runtimeHost.showLaneClosedScreen(reason: "crash_circuit_breaker_tripped")
-        } else {
+        let isLaneClosed = await lifecycleController.evaluateBootCrashBreaker(
+            reason: "crash_circuit_breaker_tripped"
+        )
+        if !isLaneClosed {
             await runtimeHost.showLoginScreen(errorMessage: nil)
         }
 

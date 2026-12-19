@@ -137,6 +137,20 @@ public final class KioskHostBridge: NSObject, @unchecked Sendable {
         }
     }
 
+    @objc(requestAssociateLogoutWithBoundSessionId:)
+    public func requestAssociateLogout(boundSessionId: String) {
+        guard let assembly = currentAssembly() else { return }
+        guard assembly.lifecycleController.currentSnapshot.activeCustomerSessionId == boundSessionId else {
+            return
+        }
+        Task {
+            guard assembly.lifecycleController.currentSnapshot.activeCustomerSessionId == boundSessionId else {
+                return
+            }
+            await assembly.performAssociateLogout()
+        }
+    }
+
     @objc(endSessionWithReason:boundSessionId:)
     public func endSession(reason: String, boundSessionId: String) {
         guard let assembly = currentAssembly() else { return }
@@ -178,15 +192,13 @@ public final class KioskHostBridge: NSObject, @unchecked Sendable {
     public func reportRuntimeCrash(reason: String, boundSessionId: String?) {
         guard let assembly = currentAssembly() else { return }
         if let boundSessionId {
-            let activeId = assembly.lifecycleController.currentSnapshot.activeCustomerSessionId
-            if let activeId, activeId != boundSessionId {
+            guard assembly.lifecycleController.currentSnapshot.activeCustomerSessionId == boundSessionId else {
                 return
             }
         }
         Task {
             if let boundSessionId {
-                let activeId = assembly.lifecycleController.currentSnapshot.activeCustomerSessionId
-                if let activeId, activeId != boundSessionId {
+                guard assembly.lifecycleController.currentSnapshot.activeCustomerSessionId == boundSessionId else {
                     return
                 }
             }
@@ -203,7 +215,12 @@ public final class KioskHostBridge: NSObject, @unchecked Sendable {
         }
     }
 
-    private static func readInputStream(_ stream: InputStream) throws -> Data {
+    public static let maxStreamBodyBytes: Int = 16 * 1024 * 1024
+
+    private static func readInputStream(
+        _ stream: InputStream,
+        maxBytes: Int = maxStreamBodyBytes
+    ) throws -> Data {
         stream.open()
         defer { stream.close() }
 
@@ -220,6 +237,11 @@ public final class KioskHostBridge: NSObject, @unchecked Sendable {
                 return stream.read(baseAddress, maxLength: bufferSize)
             }
             if bytesRead > 0 {
+                if data.count + bytesRead > maxBytes {
+                    throw KioskNetworkError.transportFailure(
+                        reason: "Streaming request body exceeded maximum streaming ceiling (\(maxBytes) bytes)."
+                    )
+                }
                 data.append(contentsOf: buffer[0..<bytesRead])
             } else if bytesRead == 0 {
                 break
@@ -277,7 +299,18 @@ public final class KioskHostBridge: NSObject, @unchecked Sendable {
             do {
                 let bodyData: Data?
                 if let bodyStreamBox {
-                    bodyData = try Self.readInputStream(bodyStreamBox.stream)
+                    let contentLengthHeader = headers.first {
+                        $0.key.caseInsensitiveCompare("Content-Length") == .orderedSame
+                    }?.value
+                    if let contentLength = contentLengthHeader
+                        .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                        .flatMap(Int.init),
+                       contentLength < 0 || contentLength > Self.maxStreamBodyBytes {
+                        throw KioskNetworkError.transportFailure(
+                            reason: "Streaming request body exceeds maximum streaming ceiling (\(Self.maxStreamBodyBytes) bytes)."
+                        )
+                    }
+                    bodyData = try Self.readInputStream(bodyStreamBox.stream, maxBytes: Self.maxStreamBodyBytes)
                 } else {
                     bodyData = staticBody
                 }

@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// and associate logout trigger (PRD §6 `KioskAssociate`).
 @interface RCTKioskAssociate : NSObject <RCTBridgeModule>
 
+@property (nonatomic, readonly, copy) NSString *boundSessionId;
+
 - (NSDictionary<NSString *, id> *)getAssociateProfile;
 - (void)requestAssociateLogout;
 

@@ -170,6 +170,34 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
 
     // MARK: - Associate Login & Logout
 
+    /// Evaluates the persistent `CrashCircuitBreaker` at cold boot.
+    ///
+    /// If the circuit breaker is already tripped (e.g., 3+ crashes persisted across relaunches
+    /// within the rolling window), transitions `associateState` to `.laneClosed`, syncs the
+    /// snapshot, and presents the native `LANE_CLOSED` screen so that Sign Out and login-guard
+    /// invariants operate consistently.
+    ///
+    /// - Returns: `true` if the circuit breaker is tripped and the controller entered `.laneClosed`.
+    @discardableResult
+    public func evaluateBootCrashBreaker(
+        reason: String = "crash_circuit_breaker_tripped"
+    ) async -> Bool {
+        guard crashBreaker.isTripped() else {
+            return false
+        }
+
+        associateSessionGeneration &+= 1
+        customerSessionGeneration &+= 1
+        cancelAllTimersAndClearDeferred()
+        lastKnownProfile = nil
+        associateState = .laneClosed(reason: reason)
+        customerState = .unmounted
+        networkController?.updateActiveCustomerSessionId(nil)
+        syncSnapshot()
+        await runtimeHost.showLaneClosedScreen(reason: reason)
+        return true
+    }
+
     /// Executes interactive associate login, drains any offline pending revocation token, and pre-boots
     /// the first customer session into `READY` (with the idle timer paused).
     public func startAssociateLogin() async throws {
@@ -338,16 +366,21 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
     public func reportRuntimeCrash(reason: String) async {
         let expectedAssociateGen = associateSessionGeneration
 
-        if case .booting = customerState {
+        if case .booting(let bootingId) = customerState {
             customerSessionGeneration &+= 1
             customerState = .unmounted
+            networkController?.cancelAllCustomerRequests(forSessionId: bootingId)
+            if let fusedId = fusedPrebootInFlightBox.read(), fusedId != bootingId {
+                networkController?.cancelAllCustomerRequests(forSessionId: fusedId)
+            }
             networkController?.updateActiveCustomerSessionId(nil)
             syncSnapshot()
             await sanitizer.clearClipboard()
             await sanitizer.stopSpeechSynthesis()
-        } else if fusedPrebootInFlightBox.read() != nil {
+        } else if let fusedId = fusedPrebootInFlightBox.read() {
             customerSessionGeneration &+= 1
             customerState = .unmounted
+            networkController?.cancelAllCustomerRequests(forSessionId: fusedId)
             networkController?.updateActiveCustomerSessionId(nil)
             syncSnapshot()
             await sanitizer.clearClipboard()
@@ -544,12 +577,43 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         guard screenReaderObserver == nil else { return }
         let sanitizer = self.sanitizer
         let cache = self.cachedScreenReaderActive
+        let snapshotBox = self.snapshotBox
+        let generationBox = self.generationBox
         screenReaderObserver = await MainActor.run {
             cache.write(sanitizer.isScreenReaderActive)
-            return sanitizer.observeScreenReaderChanges { active in
+            return sanitizer.observeScreenReaderChanges { [weak self] active in
                 cache.write(active)
+                guard case .active(let activeSessionId, _) = snapshotBox.read().customerState else {
+                    return
+                }
+                let expectedCustomerGen = generationBox.read().customer
+                Task { [weak self] in
+                    await self?.handleScreenReaderChanged(
+                        active,
+                        expectedSessionId: activeSessionId,
+                        expectedCustomerGeneration: expectedCustomerGen
+                    )
+                }
             }
         }
+    }
+
+    private func handleScreenReaderChanged(
+        _ active: Bool,
+        expectedSessionId: String,
+        expectedCustomerGeneration: UInt64
+    ) async {
+        guard cachedScreenReaderActive.read() == active,
+              customerSessionGeneration == expectedCustomerGeneration,
+              case .active(let sessionId, _) = customerState,
+              sessionId == expectedSessionId
+        else {
+            return
+        }
+        await scheduleIdleTimer(
+            forSessionId: sessionId,
+            expectedCustomerGeneration: expectedCustomerGeneration
+        )
     }
 
     private func scheduleIdleTimer(
@@ -1246,16 +1310,21 @@ public actor KioskLifecycleController: LifecycleShiftDelegate {
         associateState = .loggingOut
         syncSnapshot()
 
-        if case .booting = customerState {
+        if case .booting(let bootingId) = customerState {
             customerSessionGeneration &+= 1
             customerState = .unmounted
+            networkController?.cancelAllCustomerRequests(forSessionId: bootingId)
+            if let fusedId = fusedPrebootInFlightBox.read(), fusedId != bootingId {
+                networkController?.cancelAllCustomerRequests(forSessionId: fusedId)
+            }
             networkController?.updateActiveCustomerSessionId(nil)
             syncSnapshot()
             await sanitizer.clearClipboard()
             await sanitizer.stopSpeechSynthesis()
-        } else if fusedPrebootInFlightBox.read() != nil {
+        } else if let fusedId = fusedPrebootInFlightBox.read() {
             customerSessionGeneration &+= 1
             customerState = .unmounted
+            networkController?.cancelAllCustomerRequests(forSessionId: fusedId)
             networkController?.updateActiveCustomerSessionId(nil)
             syncSnapshot()
             await sanitizer.clearClipboard()
